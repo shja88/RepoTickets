@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Repo Tickets</string>
+
+    <!-- General -->
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+    <string name="save">Save</string>
+    <string name="create">Create</string>
+    <string name="edit">Edit</string>
+    <string name="delete">Delete</string>
+    <string name="add">Add</string>
+    <string name="remove">Remove</string>
+    <string name="clear">Clear</string>
+    <string name="more">More</string>
+    <string name="retry">Retry</string>
+    <string name="refresh">Refresh</string>
+    <string name="discard">Discard</string>
+    <string name="none">None</string>
+    <string name="loading">Loading…</string>
+    <string name="load_more">Load more</string>
+    <string name="discard_question">You have changes that are not saved. Discard them?</string>
+    <string name="not_up_to_date">This may be out of date. %1$s</string>
+    <string name="unreadable_files">These files in the repository are damaged and not shown: %1$s</string>
+
+    <!-- Settings -->
+    <string name="settings">Settings</string>
+    <string name="signed_in">Connected to %2$s as %1$s</string>
+    <string name="repo_url">Repository URL</string>
+    <string name="token">Personal access token</string>
+    <string name="token_help">Create it on github.com under Settings, Developer settings. A classic token needs the \"repo\" scope, and works in every case. A fine-grained token only works for repositories of your own account or your organization, not if somebody invited you to their repository. It needs read and write access to Contents, and also to Administration if the app should create the repository.</string>
+    <string name="token_keep">Leave empty to keep the current token</string>
+    <string name="repo_help">If the repository doesn\'t exist, it is created as a private one. An existing repository must be empty or created by this app.</string>
+    <string name="connect">Connect</string>
+    <string name="connected">Connected to %1$s as %2$s</string>
+    <string name="connected_created">Created the private repository %1$s</string>
+    <string name="notifications">Notifications</string>
+    <string name="notifications_help">Changes made by other users are checked about every 15 minutes, also while the app is closed.</string>
+    <string name="notify_pref_assigned">Tickets assigned to me</string>
+    <string name="notify_pref_changes">Changes to my tickets</string>
+    <string name="notify_pref_comments">Comments on my tickets</string>
+    <string name="notify_pref_new">Any new ticket</string>
+    <string name="notify_channel">Ticket changes</string>
+    <string name="notify_assigned">Assigned to you by %1$s</string>
+    <string name="notify_changed">Changed by %1$s</string>
+    <string name="notify_commented">New comment by %1$s</string>
+    <string name="notify_created">Created by %1$s</string>
+
+    <!-- Projects -->
+    <string name="projects">Projects</string>
+    <string name="new_project">New project</string>
+    <string name="no_projects">No projects yet. Add the first one with the + button.</string>
+    <string name="open_tickets">Open tickets: %1$d</string>
+    <string name="project_key">Key</string>
+    <string name="project_settings">Project settings</string>
+    <string name="statuses_help">Each status is a column on the board, in this order.</string>
+    <string name="status_done">Counts as finished</string>
+    <string name="add_status">Add status</string>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
+
+    <!-- Board, backlog and list -->
+    <string name="tab_board">Board</string>
+    <string name="tab_backlog">Backlog</string>
+    <string name="tab_tickets">Tickets</string>
+    <string name="all_tickets">All tickets</string>
+    <string name="move_to">Move to</string>
+    <string name="points">%1$s points</string>
+    <string name="due">Due %1$s</string>
+    <string name="card_conflict">Not saved. Somebody else changed %1$s to: %2$s</string>
+    <string name="card_not_saved">Not saved. %1$s</string>
+    <string name="ticket_totals">Tickets: %1$d, story points: %2$s</string>
+    <string name="search">Search</string>
+    <string name="assigned_to_me">Assigned to me</string>
+    <string name="no_tickets">No tickets</string>
+
+    <!-- Sprints -->
+    <string name="new_sprint">New sprint</string>
+    <string name="start">Start</string>
+    <string name="complete">Complete</string>
+    <string name="complete_title">Complete %1$s</string>
+    <string name="complete_question">Unfinished tickets: %1$d. Where should they go?</string>
+    <string name="sprint_planned">Planned</string>
+    <string name="sprint_active">Active</string>
+    <string name="sprint_completed">Completed</string>
+
+    <!-- Tickets -->
+    <string name="new_ticket">New ticket</string>
+    <string name="ticket_created">Created %1$s</string>
+    <string name="archive">Archive</string>
+    <string name="restore">Restore</string>
+    <string name="archived">Archived</string>
+    <string name="is_archived">This ticket is archived. You can restore it from the menu.</string>
+    <string name="archive_question">Archive %1$s? It will be hidden, and you can restore it later.</string>
+    <string name="ticket_archived">Archived %1$s</string>
+    <string name="ticket_restored">Restored %1$s</string>
+    <string name="reported_by">Reported by %1$s, %2$s</string>
+    <string name="epic_tickets">Tickets in this epic: %1$d of %2$d finished</string>
+    <string name="subtasks">Subtasks: %1$d of %2$d finished</string>
+    <string name="add_label">Add label</string>
+    <string name="remove_label">Remove %1$s</string>
+    <string name="pick_date">Pick</string>
+    <string name="comments">Comments</string>
+    <string name="history">History</string>
+    <string name="add_comment">Add a comment</string>
+    <string name="post">Post</string>
+    <string name="delete_comment_question">Delete this comment?</string>
+
+    <string name="type_epic">Epic</string>
+    <string name="type_story">Story</string>
+    <string name="type_task">Task</string>
+    <string name="type_bug">Bug</string>
+    <string name="type_subtask">Subtask</string>
+    <string name="priority_highest">Highest</string>
+    <string name="priority_high">High</string>
+    <string name="priority_medium">Medium</string>
+    <string name="priority_low">Low</string>
+    <string name="priority_lowest">Lowest</string>
+
+    <!-- Fields -->
+    <string name="field_title">Title</string>
+    <string name="field_description">Description</string>
+    <string name="field_type">Type</string>
+    <string name="field_status">Status</string>
+    <string name="field_priority">Priority</string>
+    <string name="field_assignee">Assignee</string>
+    <string name="field_labels">Labels</string>
+    <string name="field_due_date">Due date</string>
+    <string name="field_points">Story points</string>
+    <string name="field_parent">Parent</string>
+    <string name="field_sprint">Sprint</string>
+    <string name="field_statuses">Statuses</string>
+    <string name="field_name">Name</string>
+    <string name="field_goal">Goal</string>
+    <string name="field_start_date">Start date</string>
+    <string name="field_end_date">End date</string>
+    <string name="field_comment">Comment</string>
+    <string name="field_other">Other</string>
+
+    <!-- Unsaved changes and conflicts -->
+    <string name="field_changed">Changed, not saved yet</string>
+    <string name="field_conflict">Conflict: somebody else saved this field first</string>
+    <string name="field_conflict_value">Saved value: %1$s</string>
+    <string name="field_refresh">Refresh this field</string>
+    <string name="field_previous">What you had entered, until you save:</string>
+    <string name="saved">Saved</string>
+    <string name="nothing_saved">Nothing was saved</string>
+    <string name="refresh_first">Refresh first: %1$s</string>
+    <string name="not_saved_yet">Not saved yet: %1$s</string>
+    <string name="save_unknown">The connection was lost, so it\'s not known whether this was saved. Try again, nothing will be saved twice.</string>
+    <string name="maybe_saved">Maybe not saved</string>
+    <string name="still_saving">Still saving. Please wait a moment.</string>
+    <string name="save_conflict">Somebody else changed the same field.</string>
+    <string name="save_invalid">Some fields have a problem.</string>
+
+    <!-- Problems -->
+    <string name="error_offline">Can\'t reach GitHub. Check your internet connection.</string>
+    <string name="error_github">GitHub answered: %1$s (%2$d)</string>
+    <string name="error_rate_limit">GitHub\'s limit for this token is used up. Try again later.</string>
+    <string name="error_token">Enter your personal access token.</string>
+    <string name="error_token_rejected">GitHub rejected the token. It may be wrong or expired. Check it in the settings.</string>
+    <string name="error_busy">Too many people are saving at the same time. Try again.</string>
+    <string name="error_url">Enter the address of a github.com repository, like https://github.com/owner/repository</string>
+    <string name="error_repo_archived">This repository is archived on GitHub, so nothing can be saved in it.</string>
+    <string name="error_repo_read_only">Your token can\'t write to this repository.</string>
+    <string name="error_repo_not_ours">This repository has other content. Use an empty repository, or one created by this app.</string>
+    <string name="error_repo_gone">The repository is missing or empty. Connect again in the settings.</string>
+    <string name="error_repo_no_access">%1$s couldn\'t be created. It probably exists already, but your token has no access to it.</string>
+    <string name="error_repo_create">%1$s doesn\'t exist or isn\'t visible to your token, and your token isn\'t allowed to create it.</string>
+    <string name="error_repo_other_user">%1$s doesn\'t exist or your token has no access to it. Only %2$s can create it. If %2$s invited you, accept the invitation on GitHub and use a classic token, because fine-grained tokens don\'t work there.</string>
+    <string name="error_owner_missing">There is no GitHub user or organization called %1$s.</string>
+    <string name="error_gone">This doesn\'t exist anymore.</string>
+    <string name="error_not_author">Only the author can delete a comment.</string>
+    <string name="error_required">Required</string>
+    <string name="error_project_key">2 to 10 letters and digits, starting with a letter</string>
+    <string name="error_project_name">Enter a name.</string>
+    <string name="error_project_exists">The key %1$s is already used.</string>
+    <string name="error_status_gone">This status was removed from the project. Pick another one.</string>
+    <string name="error_no_statuses">Add at least one status</string>
+    <string name="error_status_name">Every status needs a name</string>
+    <string name="error_status_duplicate">Two statuses have the same name</string>
+    <string name="error_status_used">%1$s can\'t be removed, tickets using it (including archived ones): %2$d</string>
+    <string name="error_points">Enter a number, 0 or more</string>
+    <string name="error_sprint_over">This sprint was completed. Pick another one.</string>
+    <string name="error_sprint_changed">Somebody else started or completed this sprint already.</string>
+    <string name="error_sprint_active">Complete %1$s first. Only one sprint can be active.</string>
+    <string name="error_open_subtasks">Finish these subtasks first, or reopen their parents: %1$s</string>
+    <string name="error_created_changed">This was created already, and somebody changed it since. Look for it in the project.</string>
+    <string name="error_working">Something else is still being saved. Try again in a moment.</string>
+    <string name="error_unexpected">Something went wrong: %1$s</string>
+    <string name="error_date">Not a valid date. Pick it again.</string>
+    <string name="error_end_date">Must not be before the start date</string>
+    <string name="error_type_children">These tickets inside this one don\'t fit this type (archived ones count too): %1$s</string>
+    <string name="error_subtask_parent">A subtask needs a story, task or bug as its parent</string>
+    <string name="error_epic_parent">An epic can\'t have a parent</string>
+    <string name="error_parent_gone">This parent doesn\'t exist</string>
+    <string name="error_parent_epic">The parent must be an epic</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The on-device tests talk to a fake GitHub server on the device itself -->
+    <application android:networkSecurityConfig="@xml/network_security_debug" />
+
+</manifest>
