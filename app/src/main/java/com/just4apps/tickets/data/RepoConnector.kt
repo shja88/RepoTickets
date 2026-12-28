@@ -1,18 +1,15 @@
 package com.just4apps.tickets.data
 
 import com.just4apps.tickets.R
-import com.just4apps.tickets.model.Paths
 import com.just4apps.tickets.model.UserError
 
-class Connection(val repo: Repo, val login: String, val created: Boolean)
-
-/** Checks the token and the repository, and creates the repository if it's missing */
+/** Finds and creates repositories. Doesn't look at what is in them. */
 object RepoConnector {
-    private const val MARKER_CONTENT = "{\n    \"app\": \"git-tickets\",\n    \"version\": 1\n}\n"
     private val url = Regex(
         "(?:(?:https?://)?(?:www\\.)?github\\.com/|(?:ssh://)?git@github\\.com[:/])([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+?)(?:\\.git)?/?",
         RegexOption.IGNORE_CASE,
     )
+    private val repoName = Regex("[A-Za-z0-9._-]{1,100}")
 
     /** Returns the owner and the name, or null if it's not the address of a github.com repository */
     fun parseUrl(text: String): Pair<String, String>? {
@@ -20,49 +17,33 @@ object RepoConnector {
         return if (name == "." || name == "..") null else owner to name
     }
 
-    suspend fun connect(api: GitHubApi, address: String): Connection {
-        val (owner, name) = parseUrl(address) ?: throw UserError(R.string.error_url)
-        val login = api.login()
-        val existing = api.repo(owner, name)
-        val repo = existing ?: create(api, owner, name, login)
-        if (repo.archived) throw UserError(R.string.error_repo_archived)
-        if (!repo.canWrite) throw UserError(R.string.error_repo_read_only)
-        if (!isOurs(api, repo)) {
-            try {
-                api.createFirstFile(repo, Paths.MARKER, MARKER_CONTENT, "Set up Repo Tickets")
-            } catch (e: ApiException) {
-                // another user may have set it up at the same moment
-                if (e.code !in setOf(409, 422) || !isOurs(api, repo)) throw e
-            }
-        }
-        return Connection(repo, login, created = existing == null)
-    }
+    fun toUrl(repo: Repo) = "https://github.com/${repo.fullName}"
 
-    /** Returns false for an empty repository, and refuses one with other content */
-    private suspend fun isOurs(api: GitHubApi, repo: Repo): Boolean {
-        val head = api.head(repo) ?: return false
-        val files = api.files(repo, head)
-        if (files.isEmpty()) return false
-        if (Paths.MARKER !in files) throw UserError(R.string.error_repo_not_ours)
-        return true
-    }
+    /** GitHub cuts off ".git" */
+    fun isRepoName(text: String) = repoName.matches(text) && text != "." && text != ".." && !text.endsWith(".git", ignoreCase = true)
 
-    private suspend fun create(api: GitHubApi, owner: String, name: String, login: String): Repo {
-        val organization = if (owner.equals(login, ignoreCase = true)) null else when (api.isOrganization(owner)) {
-            true -> owner
+    /** Whether the [owner] is an organization. Throws if the user can't create repositories there. */
+    suspend fun isOrganization(api: GitHubApi, owner: String, name: String, login: String): Boolean {
+        if (owner.equals(login, ignoreCase = true)) return false
+        return when (api.isOrganization(owner)) {
+            true -> true
             false -> throw UserError(R.string.error_repo_other_user, "$owner/$name", owner)
             null -> throw UserError(R.string.error_owner_missing, owner)
         }
-        return try {
-            api.createRepo(organization, name)
-        } catch (e: ApiException) {
-            when {
-                e.rateLimited -> throw e
-                // GitHub reports a repository the token can't access as missing
-                e.code == 422 -> throw UserError(R.string.error_repo_no_access, "$owner/$name")
-                e.code == 403 || e.code == 404 -> throw UserError(R.string.error_repo_create, "$owner/$name")
-                else -> throw e
-            }
+    }
+
+    /** Never creates a private repository if a public one is refused */
+    suspend fun create(api: GitHubApi, owner: String, name: String, isOrganization: Boolean, isPublic: Boolean, description: String): Repo = try {
+        api.createRepo(owner.takeIf { isOrganization }, name, isPublic, description)
+    } catch (e: ApiException) {
+        val fullName = "$owner/$name"
+        when {
+            e.rateLimited -> throw e
+            isPublic && e.code in setOf(403, 404, 422) -> throw UserError(R.string.error_repo_create_public, fullName, e.reason)
+            // GitHub reports a repository the token can't access as missing
+            e.code == 422 -> throw UserError(R.string.error_repo_no_access, fullName)
+            e.code == 403 || e.code == 404 -> throw UserError(R.string.error_repo_create, fullName)
+            else -> throw e
         }
     }
 }

@@ -1,24 +1,23 @@
 package com.just4apps.tickets
 
 import android.app.Application
+import com.just4apps.tickets.data.GitClient
 import com.just4apps.tickets.data.GitHubApi
-import com.just4apps.tickets.data.Settings
-import com.just4apps.tickets.notify.CheckWorker
-import java.util.concurrent.ConcurrentHashMap
 
 class TicketsApp : Application() {
-    val settings by lazy { Settings(this) }
-
-    /** The newest commit in which the user looked at each ticket, so the background check doesn't repeat it */
-    val seenTickets = ConcurrentHashMap<String, String>()
+    val storage by lazy { KeyValueBl(this) }
 
     /** Only changed by the tests */
     var apiUrl = GitHubApi.DEFAULT_URL
 
+    var gitUrl = GitClient.DEFAULT_URL
+
+    fun git(token: String) = GitClient(token, gitUrl)
     fun api(token: String) = GitHubApi(token, apiUrl)
 
     override fun onCreate() {
         super.onCreate()
-        CheckWorker.createChannel(this)
+        // the first version kept its account there
+        deleteSharedPreferences("settings")
     }
 }

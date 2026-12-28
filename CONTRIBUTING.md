@@ -19,7 +19,7 @@ For anything bigger than a small fix, please open an issue first, so we can agre
 
 5. **Run all the tests (mandatory).** Pull requests with failing tests won't be merged. GitHub also runs them on every pull request, but running them yourself first saves time.
 
-   Unit tests and lint, no device needed:
+   Unit tests and lint, no device needed. Some of them run Git, so it must be installed:
 
    ```bash
    sh ./gradlew testDebugUnitTest lintDebug

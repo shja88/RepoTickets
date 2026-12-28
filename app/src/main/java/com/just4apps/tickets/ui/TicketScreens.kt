@@ -1,278 +1,210 @@
 package com.just4apps.tickets.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.just4apps.tickets.R
-import com.just4apps.tickets.data.CommitInfo
-import com.just4apps.tickets.data.GitHubApi
-import com.just4apps.tickets.model.Comment
-import com.just4apps.tickets.model.Describe
-import com.just4apps.tickets.model.F
-import com.just4apps.tickets.model.Paths
-import com.just4apps.tickets.model.Priority
-import com.just4apps.tickets.model.Rules
-import com.just4apps.tickets.model.Snapshot
-import com.just4apps.tickets.model.SprintState
-import com.just4apps.tickets.model.Ticket
-import com.just4apps.tickets.model.TicketType
 import com.just4apps.tickets.model.UiText
-import com.just4apps.tickets.model.field
-import com.just4apps.tickets.model.strings
-import com.just4apps.tickets.model.stringsValue
-import com.just4apps.tickets.model.text
-import kotlinx.coroutines.launch
+import com.just4apps.tickets.repo.Comment
+import com.just4apps.tickets.repo.DraftKind
+import com.just4apps.tickets.repo.Project
+import com.just4apps.tickets.repo.RepoPaths
+import com.just4apps.tickets.repo.Ticket
+import com.just4apps.tickets.repo.TicketType
+import com.just4apps.tickets.repo.Version
 
 @Composable
-fun NewTicketScreen(model: AppViewModel, screen: Screen.NewTicket) {
-    val editor = model.editor(screen)
-    AppScaffold(
-        model, stringResource(R.string.new_ticket),
-        bottomBar = { if (editor != null) SaveBar(editor, isNew = true) { model.createTicket(screen, editor) } },
-    ) {
-        WithData(model) { data -> if (editor != null) Form { TicketFields(model, data, editor, screen.project, null) } }
+fun NewTicketScreen(model: AppViewModel, key: FormKey) = FormScreen(model, key, stringResource(R.string.new_ticket)) { data, editor ->
+    val project = data.project(key.project)
+    val type = editor.type
+    if (project == null || type == null) {
+        Text(stringResource(R.string.error_gone))
+        return@FormScreen
     }
+    val label = stringResource(R.string.field_type)
+    Choice(
+        label, stringResource(type.label), TicketType.entries.map { it.id to stringResource(it.label) }, !editor.saving && !editor.typeIsFixed,
+        Modifier.fillMaxWidth().padding(8.dp).testTag("input-type"),
+    ) { id -> TicketType.of(id)?.let { model.changeType(editor, project, it) } }
+    TicketFields(model, project, editor, type, null)
 }
 
 @Composable
-fun TicketScreen(model: AppViewModel, screen: Screen.EditTicket) {
-    val editor = model.editor(screen)
-    val saved = model.data?.tickets?.get(screen.key)
+fun TicketScreen(model: AppViewModel, key: FormKey) {
+    val editor = model.editor(key)
     AppScaffold(
-        model, screen.key,
-        actions = {
-            IconAction(R.drawable.ic_refresh, R.string.refresh, onClick = model::refresh)
-            if (saved != null) TicketMenu(model, saved)
-        },
-        bottomBar = { if (editor != null) SaveBar(editor, isNew = false) { model.save(editor) } },
+        model, key.id,
+        actions = { IconAction(R.drawable.ic_refresh, R.string.refresh, onClick = model::refresh) },
+        bottomBar = { if (editor != null) SaveBar(editor, model.data?.project(key.project)) { model.save(editor) } },
     ) {
         WithData(model) { data ->
-            LaunchedEffect(data.commit) { model.ticketSeen(screen.key, data.commit) }
-            if (editor == null || saved == null) CenteredText(stringResource(R.string.error_gone))
+            val project = data.project(key.project)
+            val ticket = project?.tickets?.get(key.id)
+            if (editor == null || project == null || ticket == null) CenteredText(stringResource(R.string.error_gone))
             else Form {
-                if (saved.archived) Text(stringResource(R.string.is_archived), color = MaterialTheme.colorScheme.error)
-                TicketFields(model, data, editor, saved.project, saved)
-                Text(stringResource(R.string.reported_by, saved.reporter.orEmpty(), formatTime(saved.doc.text(F.CREATED_AT))), style = MaterialTheme.typography.bodySmall)
-                Children(model, data, saved)
-                Activity(model, data, editor, saved)
+                Row { TypeTag(ticket.type) }
+                Damages(model, data, project, ticket.damaged)
+                TicketFields(model, project, editor, ticket.type, ticket)
+                Text(stringResource(R.string.created_by, ticket.created.user, formatTime(ticket.created.time)), style = MaterialTheme.typography.bodySmall)
+                Children(model, data, project, ticket)
+                Comments(model, data, ticket)
             }
         }
     }
 }
 
 @Composable
-private fun TicketMenu(model: AppViewModel, ticket: Ticket) {
-    var open by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf(false) }
-    Box {
-        IconAction(R.drawable.ic_more, R.string.more) { open = true }
-        DropdownMenu(open, { open = false }) {
-            if (ticket.archived) DropdownMenuItem({ Text(stringResource(R.string.restore)) }, { open = false; model.setArchived(ticket, false) }, enabled = !model.working)
-            else DropdownMenuItem({ Text(stringResource(R.string.archive)) }, { open = false; confirm = true }, enabled = !model.working)
-        }
-    }
-    if (confirm) {
-        ConfirmDialog(stringResource(R.string.archive_question, ticket.key), stringResource(R.string.archive), !model.working, { confirm = false }) {
-            model.setArchived(ticket, true)
-        }
-    }
-}
-
-@Composable
-private fun TicketFields(model: AppViewModel, data: Snapshot, editor: Editor, projectKey: String, saved: Ticket?) {
-    val draft = Ticket(saved?.key ?: "$projectKey-0", editor.session.draft)
+private fun TicketFields(model: AppViewModel, project: Project, editor: Editor, type: TicketType, saved: Ticket?) {
     val none = "" to stringResource(R.string.none)
-    TextFormField(editor, F.TITLE)
-    ChoiceFormField(editor, F.TYPE, TicketType.entries.map { it.id to stringResource(it.label) })
-    ChoiceFormField(editor, F.STATUS, data.project(projectKey)?.statuses.orEmpty().map { it.id to it.name })
-    ChoiceFormField(editor, F.PRIORITY, Priority.entries.map { it.id to stringResource(it.label) })
+    val form = editor.form
+    TextFormField(editor, RepoPaths.NAME)
+    // a new ticket is in "to-do" if the user doesn't choose anything else
+    val status = form.value(RepoPaths.STATUS)
+    val columns = project.columns.filter { !it.hidden || it.id == status }.map { it.id to it.name }
+    ChoiceFormField(editor, RepoPaths.STATUS, columns)
     val users = model.collaborators
     ChoiceFormField(
-        editor, F.ASSIGNEE, listOf(none) + users.orEmpty().map { it to it },
+        editor, RepoPaths.ASSIGNEE, listOf(none) + users.orEmpty().map { it to it },
         onOpen = model::loadCollaborators,
         footer = model.collaboratorsFailure?.show() ?: if (users == null) stringResource(R.string.loading) else null,
     )
-    if (draft.type != TicketType.EPIC || draft.parent != null || editor.needsAttention(F.PARENT)) {
-        val parents = data.ticketsOf(projectKey)
-            .filter { !it.archived && it.key != draft.key && Rules.canContain(it.type, draft.type) }
-        val current = draft.parent?.let { data.tickets[it] }?.takeIf { it !in parents }
-        SearchFormField(editor, F.PARENT, listOf(none) + (listOfNotNull(current) + parents).map { it.key to "${it.key} ${it.title}" })
+    if (type != TicketType.MILESTONE || editor.needsAttention(RepoPaths.PARENT)) {
+        val parents = project.tickets.values.filter { it.type.canContain(type) && it.id != saved?.id }
+        val current = project.tickets[form.value(RepoPaths.PARENT)]?.takeIf { it !in parents }
+        val options = (listOfNotNull(current) + parents).map { it.id to "${it.id} ${it.name}" }
+        SearchFormField(editor, RepoPaths.PARENT, if (type.needsParent) options else listOf(none) + options)
     }
-    if (draft.type.isStandard || editor.needsAttention(F.SPRINT)) {
-        val sprints = data.sprintsOf(projectKey).filter { it.state != SprintState.COMPLETED || it.id == draft.sprint }
-        ChoiceFormField(editor, F.SPRINT, listOf(none) + sprints.map { it.id to "${it.name} (${stringResource(it.state.label)})" })
+    if (type.hasSprint || editor.needsAttention(RepoPaths.SPRINT)) {
+        val now = form.value(RepoPaths.SPRINT)
+        val sprints = project.sprints.filter { it.isOpen || it.id == now }
+            .map { it.id to if (it.isOpen) it.name else "${it.name} (${stringResource(it.stateLabel(project))})" }
+        ChoiceFormField(editor, RepoPaths.SPRINT, listOf(none) + sprints)
     }
-    TextFormField(editor, F.DESCRIPTION, lines = 4)
-    LabelsField(editor)
-    TextFormField(editor, F.POINTS, number = true)
-    DateFormField(editor, F.DUE_DATE)
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LabelsField(editor: Editor) = EditableField(editor, F.LABELS, { it.strings().joinToString(", ") }) { enabled ->
-    val labels = editor.session.draft.field(F.LABELS).strings()
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        labels.forEach { label ->
-            val remove = stringResource(R.string.remove_label, label)
-            InputChip(
-                selected = false, enabled = enabled, label = { Text(label) },
-                onClick = { editor.edit(F.LABELS, stringsValue(labels - label)) },
-                trailingIcon = { AppIcon(R.drawable.ic_close, remove) },
-            )
-        }
-    }
-    OutlinedTextField(
-        editor.labelInput, { editor.labelInput = it }, Modifier.fillMaxWidth().testTag("input-labels"), readOnly = !enabled,
-        label = { Text(stringResource(R.string.add_label)) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { editor.addLabel() }),
-        trailingIcon = { IconAction(R.drawable.ic_add, R.string.add_label, enabled && editor.labelInput.isNotBlank()) { editor.addLabel() } },
-    )
+    TextFormField(editor, RepoPaths.DESCRIPTION, lines = 4)
+    val used = project.fieldsOf(type)
+    used.forEach { AddedFormField(editor, project, it) }
+    // Somebody may have removed a field that the user changed. A new ticket can also have values for another type, which aren't saved.
+    project.fields.filter { it !in used && (saved != null || type in it.usedBy) && editor.needsAttention("${RepoPaths.FIELDS}/${it.id}") }
+        .forEach { AddedFormField(editor, project, it) }
 }
 
 @Composable
-private fun Children(model: AppViewModel, data: Snapshot, ticket: Ticket) {
-    if (ticket.type == TicketType.SUBTASK) return
-    val children = data.childrenOf(ticket.key).filter { !it.archived }
-    val title = if (ticket.type == TicketType.EPIC) R.string.epic_tickets else R.string.subtasks
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(title, children.count { data.isDone(it) }, children.size), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton({ model.open(Screen.NewTicket(ticket.project, ticket.key)) }) { Text(stringResource(R.string.add)) }
-    }
-    children.forEach { TicketCard(model, data, it) }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun Activity(model: AppViewModel, data: Snapshot, editor: Editor, ticket: Ticket) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    PrimaryTabRow(tab) {
-        Tab(tab == 0, { tab = 0 }, text = { Text(stringResource(R.string.comments)) })
-        Tab(tab == 1, { tab = 1 }, text = { Text(stringResource(R.string.history)) })
-    }
-    if (tab == 0) Comments(model, data, editor, ticket) else History(model, data, ticket)
-}
-
-@Composable
-private fun Comments(model: AppViewModel, data: Snapshot, editor: Editor, ticket: Ticket) {
-    var deleting by remember { mutableStateOf<Comment?>(null) }
-    val comments = data.commentsOf(ticket.key)
-    comments.forEach { comment ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(comment.author, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-            Text(formatTime(comment.createdAt), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodySmall)
-            if (comment.author.equals(model.account?.login, ignoreCase = true)) {
-                TextButton({ model.editComment(ticket.key, comment) }) { Text(stringResource(R.string.edit)) }
-                TextButton({ deleting = comment }, enabled = !model.working) { Text(stringResource(R.string.delete)) }
+private fun Children(model: AppViewModel, data: Version, project: Project, ticket: Ticket) {
+    val types = TicketType.entries.filter { ticket.type.canContain(it) }
+    val children = project.childrenOf(ticket.id)
+    if (types.isEmpty() && children.isEmpty()) return
+    val title = if (ticket.type == TicketType.MILESTONE) R.string.milestone_tickets else R.string.steps
+    HorizontalDivider()
+    Text(stringResource(title, children.count(project::isClosed), children.size), style = MaterialTheme.typography.titleMedium)
+    Row {
+        types.forEach { type ->
+            TextButton({ model.openNew(DraftKind.NEW_TICKET, project.key, type, mapOf(RepoPaths.PARENT to ticket.id)) }) {
+                Text(stringResource(R.string.add_type, stringResource(type.label)))
             }
         }
-        SelectionContainer { Text(comment.body) }
+    }
+    children.forEach { TicketCard(model, data, project, it) }
+}
+
+@Composable
+private fun Comments(model: AppViewModel, data: Version, ticket: Ticket) {
+    var deleting by remember { mutableStateOf<Pair<Comment, Version>?>(null) }
+    val warning = MaterialTheme.colorScheme.error
+    HorizontalDivider()
+    Text(stringResource(R.string.comments), style = MaterialTheme.typography.titleMedium)
+    ticket.comments.forEach { comment ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(comment.name.user, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+            val time = formatTime(comment.name.time.toString())
+            Text(
+                if (comment.edited == null || comment.deleted) time else stringResource(R.string.edited, time),
+                Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodySmall,
+            )
+            if (comment.name.user.equals(model.account?.login, ignoreCase = true) && !comment.deleted) {
+                TextButton({ model.editComment(ticket.id, comment) }) { Text(stringResource(R.string.edit)) }
+                TextButton({ deleting = comment to data }, enabled = !model.working) { Text(stringResource(R.string.delete)) }
+            }
+        }
+        if (comment.deleted) Text(stringResource(R.string.deleted), style = MaterialTheme.typography.bodySmall)
+        else SelectionContainer { Text(comment.text) }
+        if (!comment.valid) Text(stringResource(R.string.damaged_comment), color = warning, style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
     }
+    model.editor(FormKey.newComment(ticket.id))?.let { NewComment(model, it) }
+    model.commentEdits[ticket.id]?.let { key -> model.editor(key)?.let { CommentDialog(model, it) } }
+    deleting?.let { (comment, seen) ->
+        ConfirmDialog(stringResource(R.string.delete_comment_question), stringResource(R.string.delete), !model.working, onDismiss = { deleting = null }) {
+            model.deleteComment(ticket.id, comment, seen)
+        }
+    }
+}
+
+@Composable
+private fun NewComment(model: AppViewModel, editor: Editor) {
     OutlinedTextField(
-        editor.commentInput, { editor.commentInput = it }, Modifier.fillMaxWidth().testTag("comment"),
-        readOnly = editor.posting, label = { Text(stringResource(R.string.add_comment)) }, minLines = 2,
+        editor.form.value(RepoPaths.TEXT), { editor.edit(RepoPaths.TEXT, it) }, Modifier.fillMaxWidth().testTag("comment"),
+        readOnly = editor.saving, label = { Text(stringResource(R.string.add_comment)) }, minLines = 2,
     )
-    Button({ model.addComment(ticket.key, editor) }, enabled = editor.commentInput.isNotBlank() && !model.working) {
+    editor.failure?.let { Failure(it) }
+    Button({ model.save(editor) }, Modifier.testTag("post"), enabled = editor.form.value(RepoPaths.TEXT).isNotBlank() && !editor.saving) {
         Text(stringResource(R.string.post))
     }
-    model.commentEdit?.takeIf { it.first == ticket.key }?.let { CommentDialog(model, it.second, model::closeComment) }
-    deleting?.let { comment ->
-        ConfirmDialog(stringResource(R.string.delete_comment_question), stringResource(R.string.delete), !model.working, { deleting = null }) {
-            model.deleteComment(ticket.key, comment.id)
-        }
-    }
 }
 
 @Composable
-private fun CommentDialog(model: AppViewModel, editor: Editor, onDismiss: () -> Unit) = AlertDialog(
-    onDismissRequest = {}, // a tap outside must not lose the text
-    text = {
-        Column {
-            TextFormField(editor, F.BODY, lines = 3)
-            editor.failure?.let {
-                Text(failureTitle(it), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                Text(it.show(), color = MaterialTheme.colorScheme.error)
-            }
-        }
-    },
-    confirmButton = {
-        TextButton({ model.save(editor, onDismiss) }, enabled = !editor.saving && editor.session.conflicts.isEmpty()) {
-            Text(stringResource(R.string.save))
-        }
-    },
-    dismissButton = { TextButton(onDismiss, enabled = !editor.saving) { Text(stringResource(R.string.cancel)) } },
-)
+private fun Failure(failure: UiText) = Column {
+    Text(failureTitle(failure), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+    Text(failure.show(), color = MaterialTheme.colorScheme.error)
+}
 
 @Composable
-private fun History(model: AppViewModel, data: Snapshot, ticket: Ticket) {
-    var commits by remember { mutableStateOf<List<CommitInfo>>(emptyList()) }
-    var failure by remember { mutableStateOf<UiText?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var more by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    suspend fun load(page: Int) {
-        loading = true
-        failure = AppViewModel.failureOf {
-            val new = model.history(ticket.key, page)
-            commits = if (page == 1) new else commits + new
-            more = new.size == GitHubApi.PAGE
-        }
-        loading = false
-    }
-
-    LaunchedEffect(data.files[Paths.ticket(ticket.key)]) { load(1) }
-    commits.forEach { commit ->
-        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            Text("${commit.login ?: commit.authorName} · ${formatTime(commit.date)}", style = MaterialTheme.typography.labelMedium)
-            Describe.historyLines(commit.message, ticket.key).forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        }
-        HorizontalDivider()
-    }
-    if (loading) Text(stringResource(R.string.loading))
-    failure?.let { Text(it.show(), color = MaterialTheme.colorScheme.error) }
-    if (!loading && (more || failure != null)) {
-        TextButton({ scope.launch { load(commits.size / GitHubApi.PAGE + 1) } }) {
-            Text(stringResource(if (failure != null) R.string.retry else R.string.load_more))
-        }
-    }
+private fun CommentDialog(model: AppViewModel, editor: Editor) {
+    var confirm by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = {}, // a tap outside must not lose the text
+        text = {
+            Column {
+                if (confirm) Text(stringResource(R.string.discard_question))
+                else {
+                    TextFormField(editor, RepoPaths.TEXT, lines = 3)
+                    editor.failure?.let { Failure(it) }
+                }
+            }
+        },
+        confirmButton = {
+            if (confirm) TextButton({ model.drop(editor.key) }) { Text(stringResource(R.string.discard)) }
+            else TextButton({ model.save(editor) }, Modifier.testTag("save-comment"), enabled = !editor.saving && editor.form.conflicts.isEmpty() && editor.form.values.isNotEmpty()) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton({
+                when {
+                    confirm -> confirm = false
+                    editor.hasUnsaved -> confirm = true
+                    else -> model.drop(editor.key)
+                }
+            }, enabled = !editor.saving) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }

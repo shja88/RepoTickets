@@ -1,119 +1,122 @@
 package com.just4apps.tickets.ui
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.just4apps.tickets.R
 import com.just4apps.tickets.TicketsApp
 import com.just4apps.tickets.data.Account
 import com.just4apps.tickets.data.ApiException
-import com.just4apps.tickets.data.CommitInfo
-import com.just4apps.tickets.data.ConflictError
-import com.just4apps.tickets.data.Creation
-import com.just4apps.tickets.data.InvalidError
-import com.just4apps.tickets.data.NotifyPrefs
-import com.just4apps.tickets.data.RepoConnector
-import com.just4apps.tickets.data.RepoStore
-import com.just4apps.tickets.data.Tickets
-import com.just4apps.tickets.model.Comment
-import com.just4apps.tickets.model.EditSession
-import com.just4apps.tickets.model.F
-import com.just4apps.tickets.model.Paths
-import com.just4apps.tickets.model.Snapshot
-import com.just4apps.tickets.model.Ticket
-import com.just4apps.tickets.model.TicketType
+import com.just4apps.tickets.data.GitClient
+import com.just4apps.tickets.data.GitHubApi
+import com.just4apps.tickets.data.Repo
 import com.just4apps.tickets.model.UiText
 import com.just4apps.tickets.model.UserError
-import com.just4apps.tickets.model.docOf
-import com.just4apps.tickets.model.flagValue
-import com.just4apps.tickets.model.strings
-import com.just4apps.tickets.model.stringsValue
-import com.just4apps.tickets.model.field
-import com.just4apps.tickets.notify.CheckWorker
+import com.just4apps.tickets.repo.Answers
+import com.just4apps.tickets.repo.ClosedParentQuestion
+import com.just4apps.tickets.repo.Comment
+import com.just4apps.tickets.repo.ConflictError
+import com.just4apps.tickets.repo.Connection
+import com.just4apps.tickets.repo.Connector
+import com.just4apps.tickets.repo.Draft
+import com.just4apps.tickets.repo.DraftKind
+import com.just4apps.tickets.repo.FieldType
+import com.just4apps.tickets.repo.Folder
+import com.just4apps.tickets.repo.HalfCompletedError
+import com.just4apps.tickets.repo.InvalidError
+import com.just4apps.tickets.repo.NeedsSetup
+import com.just4apps.tickets.repo.NotAdminError
+import com.just4apps.tickets.repo.OpenChildrenQuestion
+import com.just4apps.tickets.repo.Project
+import com.just4apps.tickets.repo.ProjectTracker
+import com.just4apps.tickets.repo.RemovedFieldQuestion
+import com.just4apps.tickets.repo.RepoPaths
+import com.just4apps.tickets.repo.Repository
+import com.just4apps.tickets.repo.Column
+import com.just4apps.tickets.repo.Ticket
+import com.just4apps.tickets.repo.TicketType
+import com.just4apps.tickets.repo.Tracker
+import com.just4apps.tickets.repo.UnknownOutcomeError
+import com.just4apps.tickets.repo.Version
+import com.just4apps.tickets.repo.baseOfRetry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 
 sealed interface Screen {
     data object Settings : Screen
+    data object CreateRepositories : Screen
     data object Projects : Screen
     data class ProjectHome(val key: String) : Screen
     data class ProjectSettings(val key: String) : Screen
-    data class EditTicket(val key: String) : Screen
-    data class NewTicket(val project: String, val parent: String?) : Screen
-
-    /** A null [id] creates a new sprint */
-    data class EditSprint(val project: String, val id: String?) : Screen
+    data class Edit(val key: FormKey) : Screen
 }
 
-/** The state of one form. [path] is null for something that doesn't exist yet. */
-class Editor(val path: String?, doc: JsonObject) {
-    var session by mutableStateOf(EditSession.of(doc))
-    var saving by mutableStateOf(false)
+/** What the user decides before the app creates the repositories. It's a new one each time, so a consent is never used again. */
+class Setup(val url: String, val token: String, val needs: NeedsSetup) {
+    var ticketsName by mutableStateOf(needs.suggestedTicketsName)
+    var wantsPublic by mutableStateOf(false)
+        private set
+    var understood by mutableStateOf(false)
 
-    /** Why the last attempt to save failed */
-    var failure by mutableStateOf<UiText?>(null)
-    var problems by mutableStateOf<Map<String, UiText>>(emptyMap())
+    /** An existing repository is already public or private */
+    val isPublic get() = needs.existing?.isPublic ?: wantsPublic
 
-    /** Typed but not added yet */
-    var labelInput by mutableStateOf("")
-    var commentInput by mutableStateOf("")
-    var posting by mutableStateOf(false)
-
-    /** Kept until creating worked, so that trying again after a lost connection doesn't create it twice */
-    val creation = Creation()
-    var commentCreation = Creation()
-
-    /** Too late to discard */
-    val busy get() = saving || posting
-
-    /** Whether a field must be shown even if it doesn't fit the type of the ticket, so it can always be resolved */
-    fun needsAttention(field: String) = field in session.changed || field in session.previous || field in problems
-
-    val hasUnsaved get() = session.changed.isNotEmpty() || labelInput.isNotBlank() || commentInput.isNotBlank()
-
-    fun edit(field: String, value: JsonElement) {
-        if (saving) return
-        session = session.edit(field, value)
-        problems = problems - field
-    }
-
-    fun refresh(field: String) {
-        session = session.refresh(field)
-        problems = problems - field
-        if (session.conflicts.isEmpty()) failure = null
-    }
-
-    fun addLabel() {
-        val label = labelInput.trim()
-        if (label.isNotEmpty()) edit(F.LABELS, stringsValue(session.draft.field(F.LABELS).strings() + label))
-        labelInput = ""
+    fun changePublic(on: Boolean) {
+        wantsPublic = on
+        understood = false
     }
 }
 
-/** A single change made outside a form, such as moving a card, that is saved at once */
-data class QuickEdit(val session: EditSession, val saving: Boolean, val failure: UiText?)
+/** What the user looked at when starting a change outside a form, such as dragging a card */
+class Seen(val ticket: Ticket, val version: Version)
+
+/** Something the user has to decide before a save can go on. Until then nothing is saved. */
+class Question(val about: UserError, val onCancel: () -> Unit, val onAnswer: (Answers) -> Unit = {}, val onAddAnyway: () -> Unit = {}, val onRestore: () -> Unit = {})
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TicketsApp
 
-    var account by mutableStateOf(app.settings.account())
+    /** Everything that belongs to one connection */
+    private class Service(val api: GitHubApi, git: GitClient, val account: Account) {
+        val repository = Repository(git, account.settings, account.tickets, account.user)
+        val tracker = Tracker(repository, account.login)
+        fun project(key: String) = ProjectTracker(repository, key)
+    }
+
+    var account by mutableStateOf(app.storage.getAccount())
         private set
-    private var store: RepoStore? = null
-    private var tickets: Tickets? = null
+    private var service: Service? = null
     private var following: Job? = null
 
-    var data by mutableStateOf<Snapshot?>(null)
+    /** When GitHub was asked what the user may do and what is public, or null to ask again. Until then, the last known answer counts. */
+    private var accessCheckedAt: Long? = null
+    val isAdmin get() = account?.isAdmin == true
+    val settingsArePublic get() = account?.settings?.isPublic == true
+    val ticketsArePublic get() = account?.tickets?.isPublic == true
+
+    var setup by mutableStateOf<Setup?>(null)
+        private set
+    val hasToken get() = setup != null || account?.token?.isNotEmpty() == true
+
+    var data by mutableStateOf<Version?>(null)
         private set
     var loadFailure by mutableStateOf<UiText?>(null)
         private set
@@ -124,86 +127,149 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var message by mutableStateOf<UiText?>(null)
     var connectFailure by mutableStateOf<UiText?>(null)
         private set
-    var notify by mutableStateOf(app.settings.notify)
+    var createFailure by mutableStateOf<UiText?>(null)
+        private set
+
+    /** Several saves can run at the same time, and each of them can need an answer. They are asked one after the other. */
+    private val questions = mutableStateListOf<Question>()
+    val question get() = questions.firstOrNull()
+
+    var secondsBetweenChecks by mutableIntStateOf(app.storage.getSecondsBetweenChecks())
         private set
 
     val screens = mutableStateListOf<Screen>()
-    private val editors = mutableMapOf<Screen, Editor>()
-    val quickEdits = mutableStateMapOf<String, QuickEdit>()
+    private val editors = mutableMapOf<FormKey, Editor>()
 
-    /** The comment being edited in a dialog, and the ticket it belongs to */
-    var commentEdit by mutableStateOf<Pair<String, Editor>?>(null)
-        private set
+    /** Moves of cards that are being saved, or couldn't be */
+    val quickEdits = mutableStateMapOf<String, Editor>()
+
+    /** The comment that is edited in a dialog, by its ticket */
+    val commentEdits = mutableStateMapOf<String, FormKey>()
 
     var collaborators by mutableStateOf<List<String>?>(null)
         private set
     var collaboratorsFailure by mutableStateOf<UiText?>(null)
         private set
-
     private var loadingCollaborators = false
+
+    private var storing: Job? = null
+    private val storedDrafts = mutableMapOf<FormKey, Draft>()
 
     init {
         val saved = account
-        if (saved == null) {
+        if (saved == null || saved.token.isEmpty()) {
             screens += Screen.Settings
+            if (saved != null) connectFailure = UiText(R.string.error_token)
         } else {
-            screens += Screen.Projects
             use(saved)
-            CheckWorker.schedule(app)
         }
     }
 
     // Connection
 
-    fun connect(url: String, token: String, onDone: () -> Unit) = work({ connectFailure = it }) {
+    fun connect(url: String, token: String) = work({ connectFailure = it }) {
         connectFailure = null
-        val cleanToken = token.trim().ifEmpty { account?.token.orEmpty() }
+        val cleanToken = token.trim().ifEmpty { setup?.token ?: account?.token.orEmpty() }
         if (cleanToken.isEmpty() || cleanToken.any { it <= ' ' || it > '~' }) throw UserError(R.string.error_token)
-        val connection = RepoConnector.connect(app.api(cleanToken), url)
-        val new = Account(url.trim(), cleanToken, connection.login, connection.repo)
-        app.settings.saveAccount(new)
-        use(new)
-        CheckWorker.schedule(app)
-        editors.clear()
-        quickEdits.clear()
-        commentEdit = null
-        app.seenTickets.clear()
-        screens.clear()
-        screens += Screen.Projects
-        val name = "${new.repo.owner}/${new.repo.name}"
-        message = UiText(if (connection.created) R.string.connected_created else R.string.connected, name, new.login)
-        onDone()
-        refresh()
+        if (isSaving()) throw UserError(R.string.error_working)
+        when (val found = Connector(app.api(cleanToken), app.git(cleanToken)).find(url)) {
+            is Connection -> connected(found, url, cleanToken, wasCreated = false)
+            is NeedsSetup -> {
+                setup = Setup(url, cleanToken, found)
+                createFailure = null
+                open(Screen.CreateRepositories)
+            }
+        }
     }
 
+    fun createRepositories() = work({ createFailure = it }) {
+        val setup = setup ?: return@work
+        createFailure = null
+        if (setup.isPublic && !setup.understood) return@work
+        if (isSaving()) throw UserError(R.string.error_working)
+        val connection = Connector(app.api(setup.token), app.git(setup.token)).create(setup.needs, setup.ticketsName.trim(), setup.isPublic)
+        connected(connection, setup.url, setup.token, wasCreated = true)
+    }
+
+    private fun connected(connection: Connection, url: String, token: String, wasCreated: Boolean) {
+        if (isSaving()) throw UserError(R.string.error_working)
+        storeDrafts()
+        val new = Account(url.trim(), token, connection.user, connection.settings, connection.tickets)
+        app.storage.setAccount(new)
+        use(new)
+        accessCheckedAt = SystemClock.elapsedRealtime()
+        message = if (wasCreated) UiText(R.string.connected_created, new.settings.fullName, new.tickets.fullName)
+        else UiText(R.string.connected, new.settings.fullName, new.login)
+        reload()
+    }
+
+    private fun isSaving() = (editors.values + quickEdits.values).any { it.saving }
+
+    /** Starts with the account's unsaved drafts: the last changed one is on top, and going back leads to the others */
     private fun use(new: Account) {
-        val newStore = RepoStore(app.api(new.token), new.repo)
+        val current = Service(app.api(new.token), app.git(new.token), new)
         account = new
-        store = newStore
-        tickets = Tickets(newStore, new.login)
+        service = current
+        setup = null
+        accessCheckedAt = null
         data = null
         loadFailure = null
         collaborators = null
+        questions.clear()
+        editors.clear()
+        quickEdits.clear()
+        commentEdits.clear()
+        screens.clear()
+        screens += Screen.Projects
+        synchronized(storedDrafts) { storedDrafts.clear() }
+        for (draft in app.storage.getDrafts(new)) restore(draft)
         following?.cancel()
-        following = viewModelScope.launch { newStore.snapshot.collect { it?.let(::show) } }
+        following = viewModelScope.launch { current.repository.version.collect { it?.let(::show) } }
     }
 
-    fun changeNotify(new: NotifyPrefs) {
-        app.settings.notify = new
-        notify = new
+    private fun restore(draft: Draft) {
+        val editor = Editor.of(draft)
+        val key = editor.key
+        add(editor)
+        synchronized(storedDrafts) { storedDrafts[key] = draft }
+        fun parent(screen: Screen) { if (screen !in screens) screens += screen }
+        if (key.kind != DraftKind.NEW_PROJECT) parent(Screen.ProjectHome(key.project))
+        val top = when (key.kind) {
+            DraftKind.PROJECT -> Screen.ProjectSettings(key.project)
+            DraftKind.COMMENT, DraftKind.NEW_COMMENT -> Screen.Edit(FormKey.ticket(key.id))
+            else -> Screen.Edit(key)
+        }
+        if (key.kind in setOf(DraftKind.COLUMN, DraftKind.NEW_COLUMN, DraftKind.FIELD, DraftKind.NEW_FIELD)) parent(Screen.ProjectSettings(key.project))
+        if (key.kind == DraftKind.COMMENT) commentEdits[key.id] = key
+        screens -= top
+        screens += top
+    }
+
+    fun changeSecondsBetweenChecks(seconds: Int) {
+        app.storage.setSecondsBetweenChecks(seconds)
+        secondsBetweenChecks = seconds
     }
 
     // Loading
 
     /** Runs while the app is on screen */
     suspend fun keepUpToDate() {
-        while (true) {
-            load()
-            delay(POLL_MILLIS)
+        // the user may have been on GitHub in the meantime
+        accessCheckedAt = null
+        snapshotFlow { secondsBetweenChecks }.collectLatest { seconds ->
+            while (true) {
+                load()
+                delay(seconds * 1000L)
+            }
         }
     }
 
     fun refresh() {
+        accessCheckedAt = null
+        reload()
+    }
+
+    private fun reload() {
         viewModelScope.launch {
             refreshing = true
             load()
@@ -212,40 +278,64 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun load() {
-        val current = store ?: return
-        val failure = failureOf { current.refresh() }
-        if (current === store) loadFailure = failure
+        val current = service ?: return
+        val failure = failureOf { current.repository.refresh() }
+        if (current === service) loadFailure = failure
+        val isRecent = accessCheckedAt?.let { SystemClock.elapsedRealtime() - it < ACCESS_CHECK_INTERVAL } == true
+        if (failure == null && !isRecent) checkAccess(current)
     }
 
-    private fun show(new: Snapshot) {
+    /** If this fails, nothing breaks: GitHub still refuses what the user may not do, and the next check tries again */
+    private suspend fun checkAccess(current: Service) {
+        failureOf { askForAccess(current) }
+    }
+
+    /** Asks GitHub whether the user is an admin, and whether the repositories are public. All this can change at any moment. */
+    private suspend fun askForAccess(current: Service) {
+        suspend fun now(repo: Repo) = current.api.repo(repo.owner, repo.name) ?: throw UserError(R.string.error_repo_gone)
+        val settings = now(current.account.settings)
+        val tickets = now(current.account.tickets)
+        val old = account
+        if (current !== service || old == null) return
+        accessCheckedAt = SystemClock.elapsedRealtime()
+        val new = old.copy(
+            settings = old.settings.copy(canWrite = settings.canWrite, isPublic = settings.isPublic),
+            tickets = old.tickets.copy(isPublic = tickets.isPublic),
+        )
+        if (new == old) return
+        account = new
+        app.storage.setAccount(new)
+    }
+
+    /** Before texts of tickets are copied to the settings. [warned] is whether the user agreed to make them public. */
+    private suspend fun requirePrivateOr(warned: Boolean, current: Service) = withContext(Dispatchers.Main) {
+        askForAccess(current)
+        if (settingsArePublic && !warned) throw UserError(R.string.error_settings_now_public)
+    }
+
+    private fun show(new: Version) {
         data = new
         loadFailure = null
-        for (editor in editors.values + listOfNotNull(commentEdit?.second)) {
-            val doc = editor.path?.let { new.docs[it] } ?: continue
-            if (!editor.saving) editor.session = editor.session.withLatest(doc)
-        }
-        for ((key, edit) in quickEdits.toMap()) {
-            val doc = new.docs[Paths.ticket(key)] ?: continue
-            if (!edit.saving) quickEdits[key] = edit.copy(session = edit.session.withLatest(doc))
-        }
+        for (editor in editors.values + quickEdits.values) update(editor, new)
+        storeSoon()
     }
 
-    /** The user is looking at the newest version of this ticket */
-    fun ticketSeen(key: String, commit: String) {
-        app.seenTickets[key] = commit
+    private fun update(editor: Editor, new: Version) {
+        if (editor.saving || editor.key.isNew) return
+        Editor.savedValues(editor.key, new)?.let { editor.form = editor.form.withSaved(it) }
     }
 
     /** Loads the list again each time, because people can be invited at any moment. The old one stays until then. */
     fun loadCollaborators() {
-        val current = store ?: return
+        val current = service ?: return
         if (loadingCollaborators) return
         loadingCollaborators = true
         viewModelScope.launch {
             try {
                 collaboratorsFailure = null
                 collaboratorsFailure = failureOf {
-                    val users = current.api.collaborators(current.repo)
-                    if (current === store) collaborators = users
+                    val users = current.api.collaborators(current.account.tickets)
+                    if (current === service) collaborators = users
                 }
             } finally {
                 loadingCollaborators = false
@@ -253,191 +343,370 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun history(ticket: String, page: Int): List<CommitInfo> =
-        store?.let { it.api.history(it.repo, Paths.ticket(ticket), page) }.orEmpty()
-
     // Navigation
 
     fun open(screen: Screen) {
         if (screens.lastOrNull() != screen) screens += screen
     }
 
-    fun openTicket(key: String) {
-        if (account != null) open(Screen.EditTicket(key))
+    fun openTicket(id: String) = open(Screen.Edit(FormKey.ticket(id)))
+
+    /** Opens the form for something new */
+    fun openNew(kind: DraftKind, project: String, type: TicketType? = null, values: Map<String, String> = emptyMap()) {
+        val created = service?.tracker?.newCreated() ?: return
+        val key = FormKey(kind, project, created.id)
+        val start = if (kind == DraftKind.NEW_TICKET) values + (RepoPaths.STATUS to Column.TO_DO) else values
+        add(Editor(key, Form(SavedValues.NONE, start), created, type))
+        open(Screen.Edit(key))
+    }
+
+    /** A new ticket keeps what also fits the other type */
+    fun changeType(editor: Editor, project: Project, type: TicketType) {
+        if (editor.saving || editor.typeIsFixed) return
+        editor.type = type
+        val parent = project.tickets[editor.form.value(RepoPaths.PARENT)]
+        if (parent?.type?.canContain(type) != true) editor.edit(RepoPaths.PARENT, "")
+        if (!type.hasSprint) editor.edit(RepoPaths.SPRINT, "")
+        storeSoon()
+    }
+
+    private fun add(editor: Editor) {
+        editor.onChange = ::storeSoon
+        editors[editor.key] = editor
+    }
+
+    /** The forms that are lost when the user leaves a screen */
+    private fun editorsOf(screen: Screen?): List<Editor> = when (screen) {
+        is Screen.Edit ->
+            if (screen.key.kind == DraftKind.TICKET) editors.values.filter {
+                it.key.id == screen.key.id && it.key.kind in setOf(DraftKind.TICKET, DraftKind.NEW_COMMENT, DraftKind.COMMENT)
+            } else listOfNotNull(editors[screen.key])
+        is Screen.ProjectSettings -> listOfNotNull(editors[FormKey(DraftKind.PROJECT, screen.key, "")])
+        else -> emptyList()
     }
 
     fun back() {
         val closed = screens.removeAt(screens.lastIndex)
+        if (closed == Screen.CreateRepositories) setup = null
         if (closed in screens) return
-        editors -= closed
-        if (closed is Screen.EditTicket && commentEdit?.first == closed.key) commentEdit = null
+        editorsOf(closed).forEach { drop(it.key) }
     }
 
-    private fun currentEditor() = screens.lastOrNull()?.let { editors[it] }
-    fun currentHasUnsaved() = currentEditor()?.hasUnsaved == true
+    fun currentHasUnsaved() = editorsOf(screens.lastOrNull()).any { it.hasUnsaved }
 
     /** A save that is under way can't be taken back, so the user has to wait for the result */
-    fun currentIsBusy() = currentEditor()?.busy == true
+    fun currentIsBusy() = screens.lastOrNull().let { screen -> screen == Screen.CreateRepositories && working || editorsOf(screen).any { it.saving } }
 
     fun editComment(ticket: String, comment: Comment) {
-        commentEdit = ticket to Editor(Paths.comment(ticket, comment.id), comment.doc)
+        commentEdits[ticket] = FormKey(DraftKind.COMMENT, RepoPaths.projectOf(ticket), ticket, comment.name.toString())
     }
 
-    fun closeComment() {
-        commentEdit = null
+    /** Throws away a form with its draft */
+    fun drop(key: FormKey) {
+        editors -= key
+        if (commentEdits[key.id] == key) commentEdits -= key.id
+        removeDraft(key)
     }
 
-    /** The form of a screen, or null while its document isn't loaded or if it doesn't exist */
-    fun editor(screen: Screen): Editor? = editors[screen] ?: run {
-        val current = data ?: return null
-        val path = when (screen) {
-            is Screen.EditTicket -> Paths.ticket(screen.key)
-            is Screen.ProjectSettings -> Paths.project(screen.key)
-            is Screen.EditSprint -> screen.id?.let { Paths.sprint(screen.project, it) }
-            else -> null
+    /** A form, or null while its values aren't loaded or if it's about something that doesn't exist */
+    fun editor(key: FormKey): Editor? {
+        val saved = Editor.savedValues(key, data ?: return null) ?: return null
+        editors[key]?.let { return it }
+        // a new thing always has a form until it's created
+        if (key.isNew && key.kind != DraftKind.NEW_COMMENT) return null
+        return Editor(key, Form(saved)).also(::add)
+    }
+
+    // Drafts
+
+    private fun storeSoon() {
+        storing?.cancel()
+        storing = viewModelScope.launch {
+            delay(STORE_DELAY)
+            storeDrafts()
         }
-        val doc = when {
-            path != null -> current.docs[path]
-            screen is Screen.NewTicket -> {
-                val status = current.project(screen.project)?.statuses?.firstOrNull()?.id.orEmpty()
-                val parentType = screen.parent?.let { current.tickets[it] }?.type
-                val type = if (parentType?.isStandard == true) TicketType.SUBTASK else TicketType.TASK
-                Tickets.newTicket(status, type.id, screen.parent)
+    }
+
+    /** Also runs when the app goes to the background, because Android may close it then */
+    fun storeDrafts() {
+        // a form that is being saved was stored before, and stores itself again if necessary
+        for (editor in editors.values.toList()) if (!editor.saving) {
+            if (editor.hasUnsaved) store(editor) else removeDraft(editor.key)
+        }
+    }
+
+    private fun store(editor: Editor) = synchronized(storedDrafts) {
+        val draft = editor.toDraft()
+        if (storedDrafts[editor.key] == draft) return@synchronized
+        app.storage.putDraft(service?.account ?: return@synchronized, draft)
+        storedDrafts[editor.key] = draft
+    }
+
+    private fun removeDraft(key: FormKey) = synchronized(storedDrafts) {
+        val draft = storedDrafts.remove(key) ?: return@synchronized
+        service?.let { app.storage.removeDraft(it.account, draft.key) }
+    }
+
+    // Saving forms
+
+    fun save(editor: Editor) = save(editor, Answers())
+
+    private fun save(editor: Editor, answers: Answers, evenIfRemoved: Boolean = false) {
+        val key = editor.key
+        val form = editor.form
+        submit(editor, answers) { current ->
+            val project = current.project(key.project)
+            when (key.kind) {
+                DraftKind.NEW_PROJECT -> {
+                    val new = form.value(KEY)
+                    current.tracker.createProject(newItem(editor), new, form.value(RepoPaths.NAME));
+                    { finish(editor, Screen.ProjectHome(new)) }
+                }
+                DraftKind.NEW_TICKET -> {
+                    val ticket = editor.newTicket()
+                    ticket.beforeSending = { store(editor) }
+                    // The user may have chosen another type after filling in a field. Removed fields stay, so that the user is told.
+                    val fields = current.repository.version.value?.project(key.project)?.fields.orEmpty()
+                        .filter { ticket.type in it.usedBy }.map { "${RepoPaths.FIELDS}/${it.id}" }
+                    val values = form.values.filterKeys { name -> !name.startsWith("${RepoPaths.FIELDS}/") || name in fields }
+                    val id = current.tracker.createTicket(ticket, values, answers);
+                    {
+                        finish(editor, Screen.Edit(FormKey.ticket(id)))
+                        message = UiText(R.string.ticket_created, id)
+                    }
+                }
+                DraftKind.NEW_SPRINT -> {
+                    project.createSprint(newItem(editor), form.values);
+                    { finish(editor, null) }
+                }
+                DraftKind.NEW_COMMENT -> {
+                    val comment = editor.newComment()
+                    comment.beforeSending = { store(editor) }
+                    current.tracker.addComment(comment, form.value(RepoPaths.TEXT));
+                    { drop(key) }
+                }
+                DraftKind.NEW_COLUMN -> {
+                    project.addColumn(newItem(editor), form.value(RepoPaths.NAME));
+                    { finish(editor, null) }
+                }
+                DraftKind.NEW_FIELD -> {
+                    val type = FieldType.of(form.value(RepoPaths.TYPE)) ?: throw UserError(R.string.error_field_type)
+                    val usedBy = TicketType.entries.filter { form.value("${RepoPaths.USED_BY}/${it.id}") == Folder.YES }.toSet()
+                    val options = form.value(RepoPaths.OPTIONS).lines().map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+                    project.addField(newItem(editor), form.value(RepoPaths.NAME), type, usedBy, options, evenIfRemoved);
+                    { finish(editor, null) }
+                }
+                DraftKind.TICKET -> saved(editor, current.tracker.saveTicket(key.id, form.values, form.base, answers))
+                DraftKind.PROJECT -> saved(editor, project.rename(form.value(RepoPaths.NAME), form.base[RepoPaths.NAME] ?: form.saved[RepoPaths.NAME].blob))
+                DraftKind.FIELD -> saved(editor, project.saveField(key.id, form.values, form.base))
+                DraftKind.COLUMN -> {
+                    project.renameColumn(key.id, form.value(RepoPaths.NAME), form.base[RepoPaths.NAME] ?: form.saved[RepoPaths.NAME].blob);
+                    { finish(editor, null) }
+                }
+                DraftKind.SPRINT -> {
+                    project.saveSprint(key.id, form.values, form.base);
+                    { finish(editor, null) }
+                }
+                DraftKind.COMMENT -> {
+                    val name = data?.ticket(key.id)?.comments?.firstOrNull { it.name.toString() == key.comment }?.name ?: throw UserError(R.string.error_gone)
+                    val text = form.value(RepoPaths.TEXT)
+                    if (text.isBlank()) throw UserError(R.string.error_empty_comment)
+                    current.tracker.editComment(key.id, name, text, form.base[RepoPaths.TEXT] ?: form.saved[RepoPaths.TEXT].blob);
+                    { drop(key) }
+                }
             }
-            screen is Screen.EditSprint -> docOf()
-            else -> null
-        } ?: return null
-        Editor(path, doc).also { editors[screen] = it }
-    }
-
-    // Saving
-
-    fun save(editor: Editor, onSaved: () -> Unit = {}) {
-        val path = editor.path ?: return
-        submit(editor) { service ->
-            val saved = service.save(path, editor.session)
-            editor.session = EditSession.of(saved.docs.getValue(path))
-            message = UiText(R.string.saved)
-            onSaved()
         }
     }
 
-    fun createTicket(screen: Screen.NewTicket, editor: Editor) = submit(editor) { service ->
-        val key = service.createTicket(screen.project, editor.session, editor.creation)
-        replaceTop(screen, Screen.EditTicket(key))
-        message = UiText(R.string.ticket_created, key)
+    private fun newItem(editor: Editor) = editor.newItem().also { it.beforeSending = { store(editor) } }
+
+    /** The form stays open with the new values */
+    private fun saved(editor: Editor, version: Version): () -> Unit = {
+        editor.form = Form(Editor.savedValues(editor.key, version) ?: editor.form.saved)
+        removeDraft(editor.key)
+        message = UiText(R.string.saved)
     }
 
-    fun createSprint(screen: Screen.EditSprint, editor: Editor) = submit(editor) { service ->
-        service.createSprint(screen.project, editor.session, editor.creation)
-        replaceTop(screen, null)
-    }
-
-    private fun replaceTop(old: Screen, new: Screen?) {
-        editors -= old
-        val index = screens.lastIndexOf(old)
+    /** Closes a form after saving */
+    private fun finish(editor: Editor, next: Screen?) {
+        drop(editor.key)
+        val index = screens.lastIndexOf(Screen.Edit(editor.key))
         if (index < 0) return
-        if (new == null) screens.removeAt(index) else screens[index] = new
+        if (next == null) screens.removeAt(index) else screens[index] = next
     }
 
-    private fun submit(editor: Editor, block: suspend (Tickets) -> Unit) {
-        val service = tickets ?: return
-        val current = store
+    /** [block] doesn't run on the main thread. It returns what to do there if it worked. */
+    private fun submit(editor: Editor, answers: Answers, isQuick: Boolean = false, block: suspend (Service) -> () -> Unit) {
+        val current = service ?: return
         if (editor.saving) return
-        editor.addLabel()
+        if (!isQuick && editor.hasUnsaved) store(editor)
         editor.saving = true
         editor.problems = emptyMap()
         viewModelScope.launch {
             try {
                 editor.failure = failureOf {
                     try {
-                        block(service)
+                        withContext(Dispatchers.Default) { block(current) }.invoke()
                     } catch (e: ConflictError) {
-                        editor.session = e.session
+                        if (editor.key.isNew) openCreated(editor, e.newest)
                         throw e
                     } catch (e: InvalidError) {
-                        editor.session = e.session
-                        editor.problems = e.fields
+                        editor.problems = e.problems.mapKeys { Editor.nameOf(editor.key.kind, it.key) }
                         throw e
+                    } catch (e: NotAdminError) {
+                        checkAccess(current)
+                        throw e
+                    } catch (e: UnknownOutcomeError) {
+                        editor.typeIsFixed = true
+                        throw e
+                    } catch (e: OpenChildrenQuestion) {
+                        ask(e, editor, isQuick)
+                    } catch (e: ClosedParentQuestion) {
+                        ask(e, editor, isQuick)
+                    } catch (e: RemovedFieldQuestion) {
+                        questions += Question(
+                            e, onCancel = {}, onAddAnyway = { save(editor, answers, evenIfRemoved = true) },
+                            onRestore = { restoreField(editor, e.removed.id) },
+                        )
                     }
                 }
             } finally {
                 editor.saving = false
                 // versions that arrived during the save were not shown in the form
-                val newest = editor.path?.let { current?.snapshot?.value?.docs?.get(it) }
-                if (newest != null) editor.session = editor.session.withLatest(newest)
+                current.repository.version.value?.let { update(editor, it) }
+                storeSoon()
             }
         }
     }
 
-    /**
-     * Saves one field of a ticket at once. [ticket] is what the user saw when starting the change, not the newest
-     * version, otherwise a change that arrived in between would be overwritten without a conflict. If saving fails
-     * the edit stays visible on the ticket's card.
-     */
-    fun quickEdit(ticket: Ticket, field: String, value: JsonElement) {
-        if (quickEdits[ticket.key] != null) return
-        val session = EditSession.of(ticket.doc).edit(field, value)
-        if (session.changed.isNotEmpty()) submitQuick(ticket.key, session)
+    private fun ask(about: UserError, editor: Editor, isQuick: Boolean) {
+        questions += Question(
+            about,
+            onCancel = {
+                if (isQuick) quickEdits -= editor.key.id
+                // cancelling also takes back that the parent was closed
+                else if (about is OpenChildrenQuestion && !editor.key.isNew) editor.undo(RepoPaths.STATUS)
+            },
+            onAnswer = { answers -> if (isQuick) submitQuick(editor, answers) else save(editor, answers) },
+        )
     }
 
-    fun retryQuick(key: String) {
-        quickEdits[key]?.takeIf { !it.saving }?.let { submitQuick(key, it.session) }
+    /** Returns false if it was closed already, by the first of two quick taps */
+    fun closeQuestion(question: Question) = questions.remove(question)
+
+    /**
+     * An earlier attempt to create this worked after all, and then somebody else changed it. The user goes on in the
+     * form of what exists now, where the conflicts are shown.
+     */
+    private fun openCreated(editor: Editor, newest: Version) {
+        val id = editor.created?.id ?: return
+        val project = newest.project(if (editor.key.kind == DraftKind.NEW_PROJECT) editor.form.value(KEY) else editor.key.project) ?: return
+        val (key, sent) = when (editor.key.kind) {
+            DraftKind.NEW_TICKET -> FormKey.ticket(project.tickets.values.firstOrNull { it.created.id == id }?.id ?: return) to editor.newTicket().sent
+            DraftKind.NEW_PROJECT -> FormKey(DraftKind.PROJECT, project.key, "") to editor.newItem().sent
+            DraftKind.NEW_COLUMN -> FormKey(DraftKind.COLUMN, project.key, id) to editor.newItem().sent
+            DraftKind.NEW_FIELD -> FormKey(DraftKind.FIELD, project.key, id) to editor.newItem().sent
+            DraftKind.NEW_SPRINT -> FormKey(DraftKind.SPRINT, project.key, id) to editor.newItem().sent
+            else -> return
+        }
+        val saved = Editor.savedValues(key, newest) ?: return
+        // the key of a project, and the type and options of a field, can't be changed in these forms
+        val values = when (key.kind) {
+            DraftKind.PROJECT, DraftKind.FIELD -> editor.form.values.filterKeys { it == RepoPaths.NAME || it.startsWith("${RepoPaths.USED_BY}/") }
+            else -> editor.form.values
+        }
+        val form = Form(saved, values, baseOfRetry(newest, key.folder!!, values.keys, sent), editor.form.previous).withSaved(saved)
+        finish(editor, if (key.kind == DraftKind.PROJECT) Screen.ProjectSettings(key.project) else Screen.Edit(key))
+        add(Editor(key, Form(saved)).also { it.form = form; it.failure = UiText(R.string.save_conflict) })
+    }
+
+    // Moves of cards
+
+    /**
+     * Saves one value of a ticket at once. [seen] is what the user saw when starting the change, not the newest
+     * version, otherwise a change that arrived in between would be overwritten without a conflict. If saving fails,
+     * the move stays visible on the ticket's card.
+     */
+    fun quickEdit(seen: Seen, name: String, value: String) {
+        val id = seen.ticket.id
+        if (quickEdits[id] != null) return
+        val key = FormKey.ticket(id)
+        val editor = Editor(key, Form(Editor.savedValues(key, seen.version) ?: return))
+        editor.edit(name, value)
+        if (!editor.hasUnsaved) return
+        quickEdits[id] = editor
+        submitQuick(editor, Answers())
+    }
+
+    fun retryQuick(id: String) {
+        quickEdits[id]?.let { submitQuick(it, Answers()) }
     }
 
     /** Drops the user's change and shows the saved value */
-    fun dropQuick(key: String) {
-        if (quickEdits[key]?.saving == false) quickEdits -= key
+    fun dropQuick(id: String) {
+        if (quickEdits[id]?.saving == false) quickEdits -= id
     }
 
-    private fun submitQuick(key: String, session: EditSession) {
-        val service = tickets ?: return
-        val current = store
-        quickEdits[key] = QuickEdit(session, saving = true, failure = null)
-        viewModelScope.launch {
-            var result = session
-            val failure = failureOf {
-                try {
-                    service.save(Paths.ticket(key), session)
-                } catch (e: ConflictError) {
-                    result = e.session
-                    throw e
-                } catch (e: InvalidError) {
-                    result = e.session
-                    throw UserError(e.fields.values.first())
-                }
-            }
-            if (current !== store) return@launch
-            val newest = current?.snapshot?.value?.docs?.get(Paths.ticket(key))
-            if (newest != null) result = result.withLatest(newest)
-            if (failure == null) quickEdits -= key else quickEdits[key] = QuickEdit(result, saving = false, failure)
-        }
+    private fun submitQuick(editor: Editor, answers: Answers) = submit(editor, answers, isQuick = true) { current ->
+        current.tracker.saveTicket(editor.key.id, editor.form.values, editor.form.base, answers);
+        { quickEdits -= editor.key.id }
     }
 
-    fun setArchived(ticket: Ticket, archived: Boolean) = act { service ->
-        service.save(Paths.ticket(ticket.key), EditSession.of(ticket.doc).edit(F.ARCHIVED, flagValue(archived)))
-        message = UiText(if (archived) R.string.ticket_archived else R.string.ticket_restored, ticket.key)
+    // Other changes that are saved at once
+
+    fun startSprint(project: String, id: String) = act { it.project(project).startSprint(id) }
+    fun stopSprint(project: String, id: String) = act { it.project(project).stopSprint(id) }
+    fun reopenSprint(project: String, id: String) = act { it.project(project).reopenSprint(id) }
+    fun hideSprint(project: String, id: String, hidden: Boolean, seen: Version) = act { it.project(project).hideSprint(id, hidden, seen) }
+    fun completeSprint(project: String, id: String, target: String?) = act {
+        // everybody may move the tickets, so somebody who isn't an admin anymore would only get the first half done
+        val settings = it.account.settings
+        if (it.api.repo(settings.owner, settings.name)?.canWrite == false) throw NotAdminError()
+        it.project(project).completeSprint(id, target)
+    }
+    fun deleteComment(ticket: String, comment: Comment, seen: Version) =
+        act { it.tracker.editComment(ticket, comment.name, "", seen.blob(RepoPaths.comment(ticket, comment.name))) }
+
+    fun hideColumn(project: String, id: String, hidden: Boolean, seen: Version) = act { it.project(project).hideColumn(id, hidden, seen) }
+    fun orderColumns(project: String, ids: List<String>, seen: Version) = act { it.project(project).orderColumns(ids, seen) }
+    fun hideField(project: String, id: String, hidden: Boolean, seen: Version) = act { it.project(project).hideField(id, hidden, seen) }
+    fun orderFields(project: String, ids: List<String>, seen: Version) = act { it.project(project).orderFields(ids, seen) }
+
+    /** [warned] is whether the user saw that texts of tickets become public. It's null if none are copied. */
+    fun convertField(project: String, id: String, to: FieldType, seen: Version, warned: Boolean?) = act {
+        if (warned != null) requirePrivateOr(warned, it)
+        it.project(project).convertField(id, to, seen)
+    }
+    fun addOption(project: String, field: String, text: String, onDone: () -> Unit) = act(onDone) { it.project(project).addOption(field, text) }
+    fun hideOption(project: String, field: String, text: String, hidden: Boolean, seen: Version) =
+        act { it.project(project).hideOption(field, text, hidden, seen) }
+
+    /** For a text that only tickets have. [warned] is whether the user saw that it becomes public. */
+    fun hideText(project: String, field: String, text: String, seen: Version, warned: Boolean) = act {
+        requirePrivateOr(warned, it)
+        it.project(project).hideOption(field, text, true, seen)
     }
 
-    fun createProject(key: String, name: String, onFailure: (UiText) -> Unit, onDone: () -> Unit) =
-        act(onFailure) { it.createProject(key, name); onDone() }
+    private fun restoreField(editor: Editor, removed: String) {
+        val seen = data ?: return
+        act({ finish(editor, null) }) { it.project(editor.key.project).hideField(removed, false, seen) }
+    }
 
-    fun startSprint(project: String, id: String) = act { it.startSprint(project, id) }
-    fun completeSprint(project: String, id: String, target: String?) = act { it.completeSprint(project, id, target) }
-    fun deleteComment(ticket: String, id: String) = act { it.deleteComment(ticket, id) }
-    fun addComment(ticket: String, editor: Editor) = act {
-        editor.posting = true
+    /** The user sees the warning that these files were changed without the app */
+    fun damageShown(paths: List<String>, seen: Version) {
+        service?.repository?.damageShown(paths, seen)
+    }
+
+    private fun act(onDone: () -> Unit = {}, block: suspend (Service) -> Unit) = work({ message = it }) {
+        val current = service ?: return@work
         try {
-            it.addComment(ticket, editor.commentInput, editor.commentCreation)
-            editor.commentInput = ""
-            editor.commentCreation = Creation()
-        } finally {
-            editor.posting = false
+            withContext(Dispatchers.Default) { block(current) }
+        } catch (e: NotAdminError) {
+            checkAccess(current)
+            throw e
         }
+        onDone()
     }
-
-    private fun act(onFailure: (UiText) -> Unit = { message = it }, block: suspend (Tickets) -> Unit) =
-        work(onFailure) { block(tickets ?: return@work) }
 
     /** One action at a time */
     private fun work(onFailure: (UiText) -> Unit, block: suspend () -> Unit) {
@@ -453,7 +722,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val POLL_MILLIS = 30_000L
+        /** The key of a new project, which isn't stored in a file */
+        const val KEY = "key"
+        private const val STORE_DELAY = 500L
+        private const val ACCESS_CHECK_INTERVAL = 10 * 60_000L
 
         /** Runs [block] and explains what went wrong, if anything */
         suspend fun failureOf(block: suspend () -> Unit): UiText? = try {
@@ -461,11 +733,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             null
         } catch (e: CancellationException) {
             throw e
+        } catch (e: HalfCompletedError) {
+            UiText(e.text.id, failureOf { throw e.cause } ?: "")
         } catch (e: UserError) {
             e.text
         } catch (e: ApiException) {
+            val retryAt = e.retryAt
             when {
-                e.rateLimited -> UiText(R.string.error_rate_limit)
+                // the next full minute, because seconds aren't shown
+                retryAt != null -> UiText(
+                    R.string.error_rate_limit,
+                    DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(retryAt.plusSeconds(59).atZone(ZoneId.systemDefault())),
+                )
                 e.code == 401 -> UiText(R.string.error_token_rejected)
                 else -> UiText(R.string.error_github, e.reason, e.code)
             }

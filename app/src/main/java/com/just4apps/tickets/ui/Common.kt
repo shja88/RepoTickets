@@ -1,5 +1,6 @@
 package com.just4apps.tickets.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,11 +16,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -54,17 +58,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.just4apps.tickets.R
-import com.just4apps.tickets.model.F
-import com.just4apps.tickets.model.Priority
-import com.just4apps.tickets.model.SprintState
-import com.just4apps.tickets.model.TicketType
 import com.just4apps.tickets.model.UiText
-import com.just4apps.tickets.model.asText
-import com.just4apps.tickets.model.field
-import com.just4apps.tickets.model.text
-import com.just4apps.tickets.model.textValue
-import kotlinx.serialization.json.JsonElement
-import java.text.DecimalFormat
+import com.just4apps.tickets.repo.Field
+import com.just4apps.tickets.repo.FieldType
+import com.just4apps.tickets.repo.Folder
+import com.just4apps.tickets.repo.Project
+import com.just4apps.tickets.repo.RepoPaths
+import com.just4apps.tickets.repo.TicketType
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -93,7 +93,7 @@ fun AppTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun UiText.show(): String = stringResource(id, *args.toTypedArray())
+fun UiText.show(): String = stringResource(id, *args.map { if (it is UiText) it.show() else it }.toTypedArray())
 
 @Composable
 fun AppIcon(icon: Int, description: String?, modifier: Modifier = Modifier) =
@@ -116,10 +116,33 @@ fun CenteredText(text: String, action: String? = null, onAction: () -> Unit = {}
 @Composable
 fun Loading() = Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
 
+/**
+ * A warning that nobody should be able to overlook, so nothing else in the app looks like this. [content] is what else
+ * is in the box.
+ */
 @Composable
-fun ConfirmDialog(text: String, confirm: String, enabled: Boolean = true, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
+fun WarningBox(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxWidth(), RoundedCornerShape(12.dp), colors.errorContainer, colors.onErrorContainer, border = BorderStroke(4.dp, colors.error)) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(48.dp), colors.error)
+                Text(title, fontWeight = FontWeight.Black, style = MaterialTheme.typography.headlineSmall)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+fun ConfirmDialog(text: String, confirm: String, enabled: Boolean = true, warning: String? = null, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss,
-    text = { Text(text) },
+    text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+            Text(text)
+            if (warning != null) WarningBox(stringResource(R.string.public_title)) { Text(warning, fontWeight = FontWeight.Bold) }
+        }
+    },
     confirmButton = { TextButton({ onDismiss(); onConfirm() }, enabled = enabled) { Text(confirm) } },
     dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
 )
@@ -128,61 +151,67 @@ fun ConfirmDialog(text: String, confirm: String, enabled: Boolean = true, onDism
 
 val TicketType.label
     get() = when (this) {
-        TicketType.EPIC -> R.string.type_epic
-        TicketType.STORY -> R.string.type_story
+        TicketType.MILESTONE -> R.string.type_milestone
         TicketType.TASK -> R.string.type_task
         TicketType.BUG -> R.string.type_bug
-        TicketType.SUBTASK -> R.string.type_subtask
+        TicketType.STEP -> R.string.type_step
     }
 
 val TicketType.color
     get() = when (this) {
-        TicketType.EPIC -> Color(0xFF7E44B8)
-        TicketType.STORY -> Color(0xFF2E7D32)
+        TicketType.MILESTONE -> Color(0xFF7E44B8)
         TicketType.TASK -> Color(0xFF1565C0)
         TicketType.BUG -> Color(0xFFC62828)
-        TicketType.SUBTASK -> Color(0xFF546E7A)
+        TicketType.STEP -> Color(0xFF546E7A)
     }
 
-val Priority.label
+val FieldType.label
     get() = when (this) {
-        Priority.HIGHEST -> R.string.priority_highest
-        Priority.HIGH -> R.string.priority_high
-        Priority.MEDIUM -> R.string.priority_medium
-        Priority.LOW -> R.string.priority_low
-        Priority.LOWEST -> R.string.priority_lowest
+        FieldType.INT -> R.string.field_type_int
+        FieldType.FLOAT -> R.string.field_type_float
+        FieldType.STRING -> R.string.field_type_string
+        FieldType.BOOLEAN -> R.string.field_type_boolean
+        FieldType.DATE -> R.string.field_type_date
+        FieldType.PRE_SELECTED_OPTIONS -> R.string.field_type_pre_selected
+        FieldType.FREE_OPTIONS -> R.string.field_type_free
     }
 
-val SprintState.label
-    get() = when (this) {
-        SprintState.PLANNED -> R.string.sprint_planned
-        SprintState.ACTIVE -> R.string.sprint_active
-        SprintState.COMPLETED -> R.string.sprint_completed
+/** What a file is called in the app. [project] has the names of added fields. */
+@Composable
+fun nameLabel(name: String, project: Project? = null): String {
+    if (name.startsWith("${RepoPaths.FIELDS}/")) {
+        val id = name.substringAfter('/')
+        return project?.fields?.firstOrNull { it.id == id }?.name ?: id
     }
-
-fun fieldLabel(field: String) = when (field) {
-    F.TITLE -> R.string.field_title
-    F.DESCRIPTION -> R.string.field_description
-    F.TYPE -> R.string.field_type
-    F.STATUS -> R.string.field_status
-    F.PRIORITY -> R.string.field_priority
-    F.ASSIGNEE -> R.string.field_assignee
-    F.LABELS -> R.string.field_labels
-    F.DUE_DATE -> R.string.field_due_date
-    F.POINTS -> R.string.field_points
-    F.PARENT -> R.string.field_parent
-    F.SPRINT -> R.string.field_sprint
-    F.STATUSES -> R.string.field_statuses
-    F.NAME -> R.string.field_name
-    F.GOAL -> R.string.field_goal
-    F.START_DATE -> R.string.field_start_date
-    F.END_DATE -> R.string.field_end_date
-    F.BODY -> R.string.field_comment
-    F.ARCHIVED -> R.string.archived
-    else -> R.string.field_other
+    if (name.startsWith("${RepoPaths.USED_BY}/")) {
+        return TicketType.of(name.substringAfter('/'))?.let { stringResource(R.string.used_by_type, stringResource(it.label)) } ?: name
+    }
+    return when (name) {
+        RepoPaths.NAME -> stringResource(R.string.field_name)
+        RepoPaths.DESCRIPTION -> stringResource(R.string.field_description)
+        RepoPaths.STATUS -> stringResource(R.string.field_status)
+        RepoPaths.ASSIGNEE -> stringResource(R.string.field_assignee)
+        RepoPaths.PARENT -> stringResource(R.string.field_parent)
+        RepoPaths.SPRINT -> stringResource(R.string.field_sprint)
+        RepoPaths.GOAL -> stringResource(R.string.field_goal)
+        RepoPaths.START -> stringResource(R.string.field_start)
+        RepoPaths.END -> stringResource(R.string.field_end)
+        RepoPaths.TEXT -> stringResource(R.string.field_comment)
+        RepoPaths.TYPE -> stringResource(R.string.field_type)
+        RepoPaths.OPTIONS -> stringResource(R.string.field_options)
+        AppViewModel.KEY -> stringResource(R.string.project_key)
+        else -> name
+    }
 }
 
-fun formatPoints(points: Double): String = DecimalFormat("0.##").format(points)
+/** A value of an added field as text for the user */
+@Composable
+fun showValue(field: Field?, value: String): String = when {
+    field?.type == FieldType.BOOLEAN && value == "true" -> stringResource(R.string.yes)
+    field?.type == FieldType.BOOLEAN && value == "false" -> stringResource(R.string.no)
+    field?.type == FieldType.DATE -> formatDate(value)
+    else -> value
+}
 
 fun formatDate(date: String): String = runCatching {
     LocalDate.parse(date).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
@@ -202,15 +231,16 @@ fun formatTime(instant: String): String = runCatching {
 @Composable
 fun EditableField(
     editor: Editor,
-    field: String,
-    show: @Composable (JsonElement) -> String = { it.asText() },
+    name: String,
+    show: @Composable (String) -> String = { it },
     content: @Composable (enabled: Boolean) -> Unit,
 ) {
-    val session = editor.session
-    val conflict = field in session.conflicts
-    val changed = field in session.changed
-    val problem = editor.problems[field]
-    val previous = session.previous[field]
+    val form = editor.form
+    val conflict = name in form.conflicts
+    // everything in a new form is unsaved, so marking it would say nothing
+    val changed = name in form.values && !editor.key.isNew
+    val problem = editor.problems[name]
+    val previous = form.previous[name]
     val colors = MaterialTheme.colorScheme
     val none = stringResource(R.string.none)
     val mark = when {
@@ -219,18 +249,24 @@ fun EditableField(
         else -> Color.Transparent
     }
     Column(
-        Modifier.fillMaxWidth().testTag("field-$field").border(2.dp, mark, RoundedCornerShape(8.dp)).padding(8.dp),
+        Modifier.fillMaxWidth().testTag("field-$name").border(2.dp, mark, RoundedCornerShape(8.dp)).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         content(!conflict && !editor.saving)
         if (conflict) {
             Text(stringResource(R.string.field_conflict), color = colors.error, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
-            Text(stringResource(R.string.field_conflict_value, show(session.latest.field(field)).ifEmpty { none }), color = colors.error, style = MaterialTheme.typography.bodySmall)
-            Button({ editor.refresh(field) }, Modifier.testTag("refresh-$field"), enabled = !editor.saving) {
+            Text(stringResource(R.string.field_conflict_value, show(form.saved[name].value).ifEmpty { none }), color = colors.error, style = MaterialTheme.typography.bodySmall)
+            Button({ editor.refresh(name) }, Modifier.testTag("refresh-$name"), enabled = !editor.saving) {
                 Text(stringResource(R.string.field_refresh))
             }
         } else if (changed) {
-            Text(stringResource(R.string.field_changed), color = colors.tertiary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.field_changed), Modifier.weight(1f), color = colors.tertiary,
+                    fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium,
+                )
+                TextButton({ editor.undo(name) }, Modifier.testTag("undo-$name"), enabled = !editor.saving) { Text(stringResource(R.string.undo)) }
+            }
         }
         if (problem != null) Text(problem.show(), color = colors.error, style = MaterialTheme.typography.bodySmall)
         if (previous != null) {
@@ -243,32 +279,37 @@ fun EditableField(
 }
 
 @Composable
-fun TextFormField(editor: Editor, field: String, lines: Int = 1, number: Boolean = false) = EditableField(editor, field) { enabled ->
+fun TextFormField(
+    editor: Editor, name: String, label: String = nameLabel(name), lines: Int = 1, singleLine: Boolean = lines == 1,
+    keyboard: KeyboardType = KeyboardType.Text, help: String? = null, clean: (String) -> String = { it },
+) = EditableField(editor, name) { enabled ->
     OutlinedTextField(
-        value = editor.session.draft.text(field),
-        onValueChange = { editor.edit(field, textValue(it)) },
-        modifier = Modifier.fillMaxWidth().testTag("input-$field"),
+        value = editor.form.value(name),
+        onValueChange = { editor.edit(name, clean(it)) },
+        modifier = Modifier.fillMaxWidth().testTag("input-$name"),
         readOnly = !enabled,
-        label = { Text(stringResource(fieldLabel(field))) },
-        singleLine = lines == 1,
+        label = { Text(label) },
+        supportingText = help?.let { { Text(it) } },
+        singleLine = singleLine,
         minLines = lines,
-        keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Decimal) else KeyboardOptions.Default,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
     )
 }
 
 /** A choice from [options], which map stored values to names. The empty value means none. */
 @Composable
-fun ChoiceFormField(editor: Editor, field: String, options: List<Pair<String, String>>, onOpen: () -> Unit = {}, footer: String? = null) {
+fun ChoiceFormField(
+    editor: Editor, name: String, options: List<Pair<String, String>>, label: String = nameLabel(name),
+    onOpen: () -> Unit = {}, footer: String? = null,
+) {
     // a value that isn't an option, such as a completed sprint, is still shown
-    val show: @Composable (JsonElement) -> String = { value ->
-        val none = stringResource(R.string.none)
-        options.firstOrNull { it.first == value.asText() }?.second ?: value.asText().ifEmpty { none }
-    }
-    EditableField(editor, field, show) { enabled ->
+    val none = stringResource(R.string.none)
+    val show: @Composable (String) -> String = { value -> options.firstOrNull { it.first == value }?.second ?: value.ifEmpty { none } }
+    EditableField(editor, name, show) { enabled ->
         Choice(
-            stringResource(fieldLabel(field)), show(editor.session.draft.field(field)), options, enabled,
-            Modifier.fillMaxWidth().testTag("input-$field"), onOpen, footer,
-        ) { editor.edit(field, textValue(it)) }
+            label, show(editor.form.value(name)), options, enabled,
+            Modifier.fillMaxWidth().testTag("input-$name"), onOpen, footer,
+        ) { editor.edit(name, it) }
     }
 }
 
@@ -298,23 +339,43 @@ fun Choice(
     }
 }
 
+/** A text that can also be picked from [options] */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FreeOptionsFormField(editor: Editor, name: String, options: List<String>, label: String) = EditableField(editor, name) { enabled ->
+    var open by remember { mutableStateOf(false) }
+    val value = editor.form.value(name)
+    // everything is offered until the user begins to type something else
+    val found = if (value in options) options else options.filter { it.contains(value.trim(), ignoreCase = true) }
+    ExposedDropdownMenuBox(open && found.isNotEmpty(), { open = it && enabled }) {
+        OutlinedTextField(
+            value, { editor.edit(name, it); open = true },
+            Modifier.fillMaxWidth().testTag("input-$name").menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, enabled),
+            readOnly = !enabled, singleLine = true, label = { Text(label) },
+            supportingText = { Text(stringResource(R.string.free_options_help)) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open && found.isNotEmpty()) },
+        )
+        ExposedDropdownMenu(open && found.isNotEmpty(), { open = false }) {
+            found.forEach { DropdownMenuItem({ Text(it) }, { open = false; editor.edit(name, it) }) }
+        }
+    }
+}
+
 /** Like [ChoiceFormField], for lists that can get long: with a search, and only building the rows on screen */
 @Composable
-fun SearchFormField(editor: Editor, field: String, options: List<Pair<String, String>>) {
+fun SearchFormField(editor: Editor, name: String, options: List<Pair<String, String>>) {
     val none = stringResource(R.string.none)
-    val show: @Composable (JsonElement) -> String = { value ->
-        options.firstOrNull { it.first == value.asText() }?.second ?: value.asText().ifEmpty { none }
-    }
-    EditableField(editor, field, show) { enabled ->
+    val show: @Composable (String) -> String = { value -> options.firstOrNull { it.first == value }?.second ?: value.ifEmpty { none } }
+    EditableField(editor, name, show) { enabled ->
         var picking by remember { mutableStateOf(false) }
-        val label = stringResource(fieldLabel(field))
+        val label = nameLabel(name)
         Box {
             OutlinedTextField(
-                show(editor.session.draft.field(field)), {}, Modifier.fillMaxWidth(), readOnly = true, singleLine = true,
+                show(editor.form.value(name)), {}, Modifier.fillMaxWidth(), readOnly = true, singleLine = true,
                 label = { Text(label) }, trailingIcon = { AppIcon(R.drawable.ic_down, null) },
             )
             // the text field would take the tap for itself
-            Box(Modifier.matchParentSize().testTag("input-$field").clickable(enabled, label) { picking = true })
+            Box(Modifier.matchParentSize().testTag("input-$name").clickable(enabled, label) { picking = true })
         }
         if (picking) {
             var search by remember { mutableStateOf("") }
@@ -329,11 +390,11 @@ fun SearchFormField(editor: Editor, field: String, options: List<Pair<String, St
                             label = { Text(stringResource(R.string.search)) },
                         )
                         LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                            items(found, { it.first }) { (id, name) ->
+                            items(found, { it.first }) { (id, text) ->
                                 Text(
-                                    name,
+                                    text,
                                     Modifier.fillMaxWidth()
-                                        .clickable { picking = false; editor.edit(field, textValue(id)) }
+                                        .clickable { picking = false; editor.edit(name, id) }
                                         .padding(vertical = 12.dp),
                                 )
                             }
@@ -348,16 +409,16 @@ fun SearchFormField(editor: Editor, field: String, options: List<Pair<String, St
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DateFormField(editor: Editor, field: String) = EditableField(editor, field, { formatDate(it.asText()) }) { enabled ->
+fun DateFormField(editor: Editor, name: String, label: String = nameLabel(name)) = EditableField(editor, name, { formatDate(it) }) { enabled ->
     var picking by remember { mutableStateOf(false) }
-    val value = editor.session.draft.text(field)
+    val value = editor.form.value(name)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(fieldLabel(field)), style = MaterialTheme.typography.labelMedium)
+            Text(label, style = MaterialTheme.typography.labelMedium)
             Text(if (value.isEmpty()) stringResource(R.string.none) else formatDate(value))
         }
-        if (value.isNotEmpty()) IconAction(R.drawable.ic_close, R.string.clear, enabled) { editor.edit(field, textValue(null)) }
-        TextButton({ picking = true }, enabled = enabled) { Text(stringResource(R.string.pick_date)) }
+        if (value.isNotEmpty()) IconAction(R.drawable.ic_close, R.string.clear, enabled) { editor.edit(name, "") }
+        TextButton({ picking = true }, Modifier.testTag("input-$name"), enabled = enabled) { Text(stringResource(R.string.pick_date)) }
     }
     if (picking) {
         // the date picker works with midnight in UTC
@@ -369,12 +430,43 @@ fun DateFormField(editor: Editor, field: String) = EditableField(editor, field, 
                 TextButton({
                     picking = false
                     state.selectedDateMillis?.let {
-                        editor.edit(field, textValue(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()))
+                        editor.edit(name, Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString())
                     }
                 }) { Text(stringResource(R.string.ok)) }
             },
             dismissButton = { TextButton({ picking = false }) { Text(stringResource(R.string.cancel)) } },
         ) { DatePicker(state) }
+    }
+}
+
+/** An added field of a ticket, by its type */
+@Composable
+fun AddedFormField(editor: Editor, project: Project, field: Field) {
+    val name = "${RepoPaths.FIELDS}/${field.id}"
+    val none = "" to stringResource(R.string.none)
+    when (field.type) {
+        FieldType.INT -> TextFormField(editor, name, field.name, keyboard = KeyboardType.Number)
+        FieldType.FLOAT -> TextFormField(editor, name, field.name, keyboard = KeyboardType.Decimal)
+        FieldType.STRING -> TextFormField(editor, name, field.name, singleLine = false)
+        FieldType.BOOLEAN ->
+            ChoiceFormField(editor, name, listOf(none, "true" to stringResource(R.string.yes), "false" to stringResource(R.string.no)), field.name)
+        FieldType.DATE -> DateFormField(editor, name, field.name)
+        FieldType.PRE_SELECTED_OPTIONS -> ChoiceFormField(editor, name, listOf(none) + field.options.filter { !it.hidden }.map { it.text to it.text }, field.name)
+        FieldType.FREE_OPTIONS -> FreeOptionsFormField(editor, name, remember(project, field) { project.suggestionsFor(field) }, field.name)
+        null -> EditableField(editor, name) {
+            Text("${field.name}: ${editor.form.value(name)}")
+            Text(stringResource(R.string.error_field_newer), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+fun FlagFormField(editor: Editor, name: String, label: String) = EditableField(editor, name, { if (it == Folder.YES) stringResource(R.string.yes) else stringResource(R.string.no) }) { enabled ->
+    val on = editor.form.value(name) == Folder.YES
+    val toggle = { editor.edit(name, Folder.flagText(!on)) }
+    Row(Modifier.fillMaxWidth().testTag("input-$name").clickable(enabled) { toggle() }, verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(on, { toggle() }, enabled = enabled)
+        Text(label)
     }
 }
 
@@ -385,11 +477,11 @@ fun failureTitle(failure: UiText?) =
 
 /** Lists what isn't saved yet, and saves it */
 @Composable
-fun SaveBar(editor: Editor, isNew: Boolean, onSave: () -> Unit) {
-    val session = editor.session
-    val conflicts = session.conflicts
-    val changed = session.changed
-    if (!isNew && changed.isEmpty() && editor.labelInput.isBlank() && editor.failure == null) return
+fun SaveBar(editor: Editor, project: Project? = null, onSave: () -> Unit) {
+    val form = editor.form
+    val isNew = editor.key.isNew
+    val conflicts = form.conflicts
+    if (!isNew && !editor.hasUnsaved && editor.failure == null) return
     val colors = MaterialTheme.colorScheme
     val error = conflicts.isNotEmpty() || editor.failure != null
     Surface(color = if (error) colors.errorContainer else colors.tertiaryContainer, modifier = Modifier.testTag("save-bar")) {
@@ -397,12 +489,12 @@ fun SaveBar(editor: Editor, isNew: Boolean, onSave: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 val style = MaterialTheme.typography.bodySmall
                 if (error) Text(failureTitle(editor.failure), fontWeight = FontWeight.Bold)
-                if (conflicts.isNotEmpty()) Text(stringResource(R.string.refresh_first, names(conflicts)), style = style)
+                if (conflicts.isNotEmpty()) Text(stringResource(R.string.refresh_first, names(conflicts, project)), style = style)
                 else editor.failure?.let { Text(it.show(), style = style) }
-                if (changed.isNotEmpty()) Text(stringResource(R.string.not_saved_yet, names(changed)), style = style)
+                if (!isNew && form.values.isNotEmpty()) Text(stringResource(R.string.not_saved_yet, names(form.values.keys, project)), style = style)
             }
             if (editor.saving) CircularProgressIndicator(Modifier.size(32.dp))
-            else Button(onSave, Modifier.testTag("save"), enabled = conflicts.isEmpty()) {
+            else Button(onSave, Modifier.testTag("save"), enabled = conflicts.isEmpty() && (isNew || form.values.isNotEmpty())) {
                 Text(stringResource(if (isNew) R.string.create else R.string.save))
             }
         }
@@ -410,7 +502,7 @@ fun SaveBar(editor: Editor, isNew: Boolean, onSave: () -> Unit) {
 }
 
 @Composable
-private fun names(fields: Set<String>): String {
-    val names = fields.map { stringResource(fieldLabel(it)) }
-    return names.joinToString(", ")
+private fun names(fields: Set<String>, project: Project?): String {
+    val names = fields.map { nameLabel(it, project) }
+    return names.sorted().joinToString(", ")
 }
