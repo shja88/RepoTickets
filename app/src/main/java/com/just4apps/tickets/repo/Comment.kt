@@ -31,9 +31,9 @@ class CommentName(time: Instant, val user: String) {
     }
 }
 
-data class Comment(val name: CommentName, val text: String, val edited: Instant?, val valid: Boolean = true) {
+data class Comment(val name: CommentName, val text: String, val edited: Instant?, val valid: Boolean = true, val tooLarge: Boolean = false) {
     /** Deleting a comment only empties it */
-    val deleted get() = text.isEmpty()
+    val deleted get() = text.isEmpty() && !tooLarge
 
     /** The value to store, without the hash line */
     fun toValue() = "$EDITED${edited?.let { " $it" }.orEmpty()}\n$text"
@@ -44,7 +44,7 @@ data class Comment(val name: CommentName, val text: String, val edited: Instant?
         fun parse(name: CommentName, file: HashedFile): Comment {
             val first = file.value.substringBefore('\n')
             // possible after a change without the app
-            if (!first.startsWith(EDITED)) return Comment(name, file.value, null, file.valid)
+            if (!first.startsWith(EDITED)) return Comment(name, file.value, null, file.valid, file.tooLarge)
             val edited = try {
                 Instant.parse(first.removePrefix(EDITED).trim())
             } catch (_: DateTimeException) {

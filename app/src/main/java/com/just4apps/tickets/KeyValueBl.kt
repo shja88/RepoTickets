@@ -19,7 +19,7 @@ class KeyValueBl(context: Context) {
         const val SECONDS_BETWEEN_CHECKS_KEY = "secondsBetweenChecksInt"
         const val ACCOUNT_KEY = "accountObj"
 
-        // followed by the settings repository and the user
+        // followed by the ID of the settings repository and the user
         const val DRAFTS_KEY = "draftsString"
     }
 
@@ -49,13 +49,17 @@ class KeyValueBl(context: Context) {
                 .put("settings", account.settings.toJson())
                 .put("tickets", account.tickets.toJson()),
         )
+        moveDrafts(account)
     }
 
     private fun Repo.toJson() = JSONObject()
-        .put("owner", owner).put("name", name).put("branch", branch).put("canWrite", canWrite).put("public", isPublic)
+        .put("owner", owner).put("name", name).put("branch", branch).put("canWrite", canWrite).put("public", isPublic).put("id", id)
 
     private fun JSONObject.toRepo() =
-        Repo(getString("owner"), getString("name"), getString("branch"), getBoolean("canWrite"), archived = false, isPublic = getBoolean("public"))
+        Repo(
+            getString("owner"), getString("name"), getString("branch"), getBoolean("canWrite"), archived = false, isPublic = getBoolean("public"),
+            id = optLong("id"),
+        )
 
     // Settings
 
@@ -84,7 +88,21 @@ class KeyValueBl(context: Context) {
         else keyValueDal.upsertString(draftsKey(account), Draft.listToText(drafts))
     }
 
-    /** GitHub doesn't distinguish upper and lower case in names */
+    /** The ID stays the same when the repository is renamed */
     private fun draftsKey(account: Account) =
+        if (account.settings.id == 0L) oldDraftsKey(account) else "$DRAFTS_KEY/${account.settings.id}/${account.login}".lowercase()
+
+    /** From before the ID was stored. GitHub doesn't distinguish upper and lower case in names. */
+    private fun oldDraftsKey(account: Account) =
         "$DRAFTS_KEY/${account.settings.fullName}/${account.login}".lowercase()
+
+    @Synchronized
+    private fun moveDrafts(account: Account) {
+        val old = oldDraftsKey(account)
+        if (draftsKey(account) == old) return
+        val drafts = Draft.listFromText(keyValueDal.getStringOrDefault(old, "[]")).ifEmpty { return }
+        val newer = getDrafts(account)
+        setDrafts(account, drafts.filter { draft -> newer.none { it.key == draft.key } } + newer)
+        keyValueDal.delete(old)
+    }
 }

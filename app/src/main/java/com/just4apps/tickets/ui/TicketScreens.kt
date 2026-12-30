@@ -147,7 +147,7 @@ private fun Comments(model: AppViewModel, data: Version, ticket: Ticket) {
         }
         if (comment.deleted) Text(stringResource(R.string.deleted), style = MaterialTheme.typography.bodySmall)
         else SelectionContainer { Text(comment.text) }
-        if (!comment.valid) Text(stringResource(R.string.damaged_comment), color = warning, style = MaterialTheme.typography.bodySmall)
+        if (!comment.valid) Text(stringResource(if (comment.tooLarge) R.string.too_large_comment else R.string.damaged_comment), color = warning, style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
     }
     model.editor(FormKey.newComment(ticket.id))?.let { NewComment(model, it) }
@@ -163,7 +163,7 @@ private fun Comments(model: AppViewModel, data: Version, ticket: Ticket) {
 private fun NewComment(model: AppViewModel, editor: Editor) {
     OutlinedTextField(
         editor.form.value(RepoPaths.TEXT), { editor.edit(RepoPaths.TEXT, it) }, Modifier.fillMaxWidth().testTag("comment"),
-        readOnly = editor.saving, label = { Text(stringResource(R.string.add_comment)) }, minLines = 2,
+        readOnly = editor.saving, label = { Text(stringResource(R.string.add_comment)) }, minLines = 2, maxLines = MAX_LINES,
     )
     editor.failure?.let { Failure(it) }
     Button({ model.save(editor) }, Modifier.testTag("post"), enabled = editor.form.value(RepoPaths.TEXT).isNotBlank() && !editor.saving) {

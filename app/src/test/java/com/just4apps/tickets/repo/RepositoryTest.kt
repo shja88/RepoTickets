@@ -471,6 +471,70 @@ class RepositoryTest {
         assertEquals(emptyList<String>(), alice.set("$app1/name", "Newer").damaged())
     }
 
+    // Files the app can't use
+
+    @Test
+    fun otherFilesAreIgnoredAndStay() = runBlocking<Unit> {
+        val others = listOf("photo.png", "projects/photo.png", "projects/app/tickets/photo.png", "$app1/photo.png", "$app1/comments/photo.png", "$app1/fields/a/b")
+        gitHub.tickets.push("bob", "By hand", others.associateWith { "PNG" })
+        gitHub.settings.push("bob", "By hand", listOf("projects/app/photo.png", "projects/app/columns/done/icon.png").associateWith { "PNG" })
+        val version = alice.repository.refresh()
+        assertEquals(emptyList<String>(), version.damaged() + version.project("app")!!.damaged)
+        assertEquals(listOf("app-1"), version.project("app")!!.tickets.keys.toList())
+        alice.set("$app1/name", "New")
+        assertEquals(others.toSet(), gitHub.tickets.files.filterValues { it == "PNG" }.keys)
+    }
+
+    @Test
+    fun usedFilesAreExactlyTheOnesTheAppWrites() = runBlocking<Unit> {
+        val app = ProjectTracker(alice.repository, "app")
+        val field = NewItem(alice.tracker.newCreated())
+        val sprint = NewItem(alice.tracker.newCreated())
+        app.addField(field, "Device", FieldType.FREE_OPTIONS, setOf(TicketType.TASK), listOf("Phone"))
+        app.addColumn(NewItem(alice.tracker.newCreated()), "Review")
+        app.createSprint(sprint, mapOf("name" to "Sprint", "goal" to "Goal", "start" to "2026-12-01", "end" to "2026-12-02"))
+        app.startSprint(sprint.id)
+        app.completeSprint(sprint.id, null)
+        app.reopenSprint(sprint.id)
+        app.hideSprint(sprint.id, true, alice.repository.refresh())
+        val names = listOf("description", "assignee", "parent", "sprint", "status", "fields/${field.id}")
+        gitHub.tickets.push("bob", "By hand", names.associate { "$app1/$it" to HashedFile.encode("") })
+        alice.tracker.addComment(NewComment("app-1"), "Hello")
+        for (kind in RepoKind.entries) {
+            val files = (if (kind == RepoKind.SETTINGS) gitHub.settings else gitHub.tickets).files.keys.filter { it.startsWith("projects/") }
+            assertTrue(files.isNotEmpty())
+            for (other in RepoKind.entries) assertEquals(if (kind == other) emptyList<String>() else files, files.filterNot { RepoPaths.isUsed(it, other) })
+        }
+    }
+
+    @Test
+    fun tooLongTextIsNotSaved() = runBlocking<Unit> {
+        val path = "$app1/description"
+        // the hash line has 65 bytes, and there is a line break at the end
+        val longest = "ä".repeat((HashedFile.MAX_BYTES - 66) / 2)
+        assertEquals(longest, alice.set(path, longest).ticket("app-1")!!.description)
+        assertEquals("another user can load it", longest, bob.repository.refresh().ticket("app-1")!!.description)
+        val error = failsWith<InvalidError> { alice.set(path, longest + "a") }
+        assertEquals(setOf(path) to R.string.error_too_long, error.problems.keys to error.text.id)
+        assertEquals(longest, saved(path)!!.value)
+        failsWith<InvalidError> { alice.tracker.addComment(NewComment("app-1"), longest + "a") }
+    }
+
+    @Test
+    fun tooLargeFileIsNeverReplacedByItself() = runBlocking<Unit> {
+        val path = "$app1/description"
+        val huge = "x".repeat(HashedFile.MAX_BYTES + 1)
+        assertEquals(listOf(path), alice.seesDamage(path, huge).damaged())
+        assertEquals(listOf(path), alice.set("$app1/name", "New").damaged())
+        assertEquals(huge, gitHub.files[path])
+        assertEquals("Short" to emptyList<String>(), alice.set(path, "Short").let { it.ticket("app-1")!!.description to it.damaged() })
+
+        // small enough to be loaded, but not with a hash line
+        val almost = "x".repeat(HashedFile.MAX_BYTES - 10)
+        assertEquals(almost, alice.seesDamage(path, almost).ticket("app-1")!!.description)
+        assertEquals("Newer" to listOf(path), alice.set("$app1/name", "Newer").let { it.ticket("app-1")!!.name to it.damaged() })
+    }
+
     @Test
     fun commitMessagesHaveNoTextOfUsers() = runBlocking<Unit> {
         alice.set("$app1/name", "fixes acme/app#12")

@@ -12,6 +12,9 @@ class TicketsApp : Application() {
 
     var gitUrl = GitClient.DEFAULT_URL
 
+    /** How often the app asks GitHub for the user's access while it's open, in milliseconds. Also only changed by the tests. */
+    var accessCheckInterval = 10 * 60_000L
+
     fun git(token: String) = GitClient(token, gitUrl)
     fun api(token: String) = GitHubApi(token, apiUrl)
 

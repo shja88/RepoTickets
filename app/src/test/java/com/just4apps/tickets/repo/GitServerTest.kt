@@ -5,6 +5,7 @@ import com.just4apps.tickets.data.Author
 import com.just4apps.tickets.data.GitClient
 import com.just4apps.tickets.data.GitObject
 import com.just4apps.tickets.data.Repo
+import com.just4apps.tickets.ui.AppViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -253,7 +254,7 @@ class GitServerTest {
         for (n in 1..12) write("$app1/name" to HashedFile.encode("Name $n"))
         push()
         val known = load()
-        suspend fun loaded(): Collection<GitObject> = client.fetch(repo, client.head(repo)!!, known.tickets.commit, withLarge = false) { null }.values
+        suspend fun loaded(): Collection<GitObject> = client.fetch(repo, client.head(repo)!!, known.tickets.commit) { null }.values
         fun assertFew(what: String, objects: Collection<GitObject>) {
             assertEquals(what, 1, objects.count { it.type == GitObject.Type.COMMIT })
             assertTrue("$what: ${objects.size}", objects.size <= 8)
@@ -281,7 +282,7 @@ class GitServerTest {
         val head = client.head(repo)!!
         fun fails(change: (ByteArray) -> ByteArray) {
             this@GitServerTest.change = { _, _, answer -> change(answer) }
-            assertThrows(IOException::class.java) { runBlocking { client.fetch(repo, head, null, withLarge = false) { null } } }
+            assertThrows(IOException::class.java) { runBlocking { client.fetch(repo, head, null) { null } } }
         }
         fails { "<!DOCTYPE html>".toByteArray() }
         fails { ByteArray(0) }
@@ -315,24 +316,51 @@ class GitServerTest {
     }
 
     @Test
-    fun largeFilesAreOnlyLoadedIfNeeded() = runBlocking<Unit> {
-        val photo = String(CharArray(300_000) { 'a' + Random.nextInt(26) })
-        write("photo" to photo)
+    fun largeFilesAreNeverLoaded() = runBlocking<Unit> {
+        fun random(size: Int) = String(CharArray(size) { 'a' + Random.nextInt(26) })
+        write("photo" to random(300_000), "largest" to random(HashedFile.MAX_BYTES), "larger" to random(HashedFile.MAX_BYTES + 1))
         push()
-        val head = client.head(repo)!!
-        suspend fun sizes(withLarge: Boolean) = client.fetch(repo, head, null, withLarge) { null }.values.map { it.content.size }
-        assertTrue(sizes(withLarge = false).all { it < 100_000 })
-        assertTrue(300_000 in sizes(withLarge = true))
+        val sizes = client.fetch(repo, client.head(repo)!!, null) { null }.values.map { it.content.size }
+        assertEquals(HashedFile.MAX_BYTES, sizes.max())
 
-        write("$app1/description" to HashedFile.encode(photo))
+        // with the hash line and the line break at the end
+        val longest = random(HashedFile.MAX_BYTES - 66)
+        write("$app1/description" to HashedFile.encode(longest))
         push()
-        for (repository in listOf(tracker.repository, repository())) assertEquals(photo, repository.refresh().ticket("app-1")!!.description)
+        for (repository in listOf(tracker.repository, repository())) assertEquals(longest, repository.refresh().ticket("app-1")!!.description)
+        write("$app1/description" to HashedFile.encode(longest + "a"))
+        push()
+        for (repository in listOf(tracker.repository, repository())) assertEquals(HashedFile.TOO_LARGE, repository.refresh().file("$app1/description"))
         save("Second")
         assertEquals("300000", git(stored, "cat-file", "-s", "main:photo"))
+        assertEquals("${HashedFile.MAX_BYTES + 1}", git(stored, "cat-file", "-s", "main:$app1/description"))
     }
 
     @Test
-    fun savingReplacesLinks() = runBlocking<Unit> {
+    fun hugeFileDoesNotUseUpTheMemory() = runBlocking<Unit> {
+        // Git compresses it to almost nothing, but the app would need all of it in memory
+        val megabyte = ByteArray(1_000_000) { 'a'.code.toByte() }
+        File(work, "projects/app/video").outputStream().use { out -> repeat(400) { out.write(megabyte) } }
+        write("$app1/name" to HashedFile.encode("Second"))
+        push()
+        // the app crashes with everything that failureOf doesn't catch
+        assertEquals(null, AppViewModel.failureOf { assertEquals("Second", repository().refresh().ticket("app-1")!!.name) })
+
+        // the same in a file that the app uses
+        assertTrue(File(work, "projects/app/video").renameTo(File(work, "$app1/description")))
+        write("$app1/name" to HashedFile.encode("Third"))
+        push()
+        for (repository in listOf(tracker.repository, repository())) {
+            val version = repository.refresh()
+            assertEquals("Third" to listOf("$app1/description"), version.ticket("app-1")!!.let { it.name to it.damaged })
+            assertEquals(HashedFile.TOO_LARGE, version.file("$app1/description"))
+        }
+        save("Fourth")
+        assertEquals("400000000", git(stored, "cat-file", "-s", "main:$app1/description"))
+    }
+
+    @Test
+    fun savingReplacesLinks()= runBlocking<Unit> {
         val blob = git(work, "rev-parse", "HEAD:${RepoPaths.MARKER}")
         val commit = git(work, "rev-parse", "HEAD")
         git(work, "update-index", "--add", "--cacheinfo", "120000,$blob,$app1/name", "--cacheinfo", "160000,$commit,$app1/description")

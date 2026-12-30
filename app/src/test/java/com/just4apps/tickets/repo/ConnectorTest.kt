@@ -124,6 +124,35 @@ class ConnectorTest {
     }
 
     @Test
+    fun gitHubMayNeedAMomentToShowWhatIsNew() = runBlocking<Unit> {
+        gitHub.lateAnswers = 2
+        assertEquals(FakeGitHub.TICKETS, create().tickets.fullName)
+        assertSetUp()
+    }
+
+    @Test
+    fun apiMayNotKnowTheNewCommitsYet() = runBlocking<Unit> {
+        gitHub.lateApiAnswers = 1
+        assertEquals(FakeGitHub.TICKETS, create().tickets.fullName)
+        assertSetUp()
+        assertNull("the API was asked too early", gitHub.settings.unknown)
+        assertNull(gitHub.tickets.unknown)
+    }
+
+    @Test
+    fun waitingForTheApiEnds() = runBlocking<Unit> {
+        gitHub.lateApiAnswers = 100
+        val setup = needsSetup()
+        val failure = runCatching { connector().create(setup, "work-tickets", false) }.exceptionOrNull()
+        assertEquals(404, (failure as ApiException).code)
+        // everything is set up, so trying again only has to find it
+        gitHub.settings.unknown = null
+        gitHub.tickets.unknown = null
+        assertEquals(FakeGitHub.TICKETS, connector().create(setup, "work-tickets", false).tickets.fullName)
+        assertSetUp()
+    }
+
+    @Test
     fun nothingIsCreatedWithoutAccessToTheSettings() = runBlocking<Unit> {
         gitHub.organizations += "acme"
         gitHub.hiddenRepos += "acme/work"
@@ -158,6 +187,55 @@ class ConnectorTest {
         gitHub.privateRepos += FakeGitHub.SETTINGS
         assertEquals(R.string.error_settings_private, message { connector().create(setup, "work-tickets", true) })
         assertNull(gitHub.settings.head)
+    }
+
+    @Test
+    fun visibilityThatChangedSinceTheUserDecidedIsNoticed() = runBlocking<Unit> {
+        gitHub.repos += FakeGitHub.SETTINGS
+        gitHub.privateRepos += FakeGitHub.SETTINGS
+        val private = needsSetup()
+        gitHub.privateRepos -= FakeGitHub.SETTINGS
+        assertEquals(R.string.error_settings_changed, message { connector().create(private, "work-tickets", false) })
+        val public = needsSetup()
+        gitHub.privateRepos += FakeGitHub.SETTINGS
+        assertEquals(R.string.error_settings_changed, message { connector().create(public, "work-tickets", true) })
+        assertNull(gitHub.settings.head)
+        assertEquals("the tickets repository isn't created either", setOf(FakeGitHub.SETTINGS), gitHub.repos)
+        create()
+        assertSetUp()
+    }
+
+    @Test
+    fun oldNameOfTheSettingsIsNoTicketsRepository() = runBlocking<Unit> {
+        gitHub.repos += FakeGitHub.SETTINGS
+        gitHub.privateRepos += FakeGitHub.SETTINGS
+        gitHub.renamedRepos[FakeGitHub.TICKETS] = FakeGitHub.SETTINGS
+        assertEquals(R.string.error_old_name, message { create() })
+        assertNull(gitHub.settings.head)
+        create(name = "other")
+        assertEquals("https://github.com/alice/other\n", gitHub.settings.files[RepoPaths.TICKETS_REPOSITORY])
+    }
+
+    @Test
+    fun ticketsRepositoryBelongsToOneSettingsRepository() = runBlocking<Unit> {
+        create()
+        val other = needsSetup(address = "github.com/alice/other")
+        assertEquals(R.string.error_tickets_other_settings, message { connector().create(other, "work-tickets", false) })
+        assertNull(gitHub.stored("alice/other").head)
+        assertSetUp()
+
+        // both are set up at the same moment
+        gitHub.settings.head = null
+        gitHub.tickets.head = null
+        val setup = needsSetup()
+        gitHub.beforeMove = { gitHub.tickets.push("bob", "Set up", mapOf(RepoPaths.MARKER to RepoPaths.marker(RepoKind.TICKETS, "alice/other"))) }
+        assertEquals(R.string.error_tickets_other_settings, message { connector().create(setup, "work-tickets", false) })
+        assertNull(gitHub.settings.head)
+
+        // it isn't known whose it is
+        gitHub.tickets.head = null
+        gitHub.tickets.push("bob", "Set up", mapOf(RepoPaths.MARKER to RepoPaths.marker(RepoKind.TICKETS)))
+        assertEquals(R.string.error_tickets_other_settings, message { create() })
     }
 
     @Test

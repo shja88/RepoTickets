@@ -4,8 +4,8 @@ import com.just4apps.tickets.R
 import com.just4apps.tickets.model.UiText
 import com.just4apps.tickets.model.UserError
 
-/** Nothing was saved, because some values have a problem. [problems] maps paths to what is wrong. */
-class InvalidError(val problems: Map<String, UiText>) : UserError(R.string.save_invalid)
+/** Nothing was saved, because some values have a problem. [problems] maps paths to what is wrong, and [text] says it in general. */
+class InvalidError(val problems: Map<String, UiText>, text: UiText = UiText(R.string.save_invalid)) : UserError(text)
 
 /** What to do with the open tickets inside one that is being closed */
 enum class ChildrenChoice {

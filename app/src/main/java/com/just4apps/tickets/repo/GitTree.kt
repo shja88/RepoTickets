@@ -50,9 +50,10 @@ class GitTree(val files: Map<String, TreeEntry>, val folders: Map<String, GitTre
     fun changedSince(old: GitTree?): List<GitObject> =
         if (sha == old?.sha) emptyList() else folders.flatMap { (name, folder) -> folder.changedSince(old?.folders?.get(name)) } + toObject()
 
-    /** The IDs of the contents of all files in this folder and below */
-    fun contentIds(): Set<String> =
-        files.values.filter { !it.isFolder && !it.isSubmodule }.map { it.sha }.toSet() + folders.values.flatMap { it.contentIds() }
+    /** The IDs of the contents of the files in this folder and below whose path [isUsed]. [path] is the one of this folder. */
+    fun contentIds(path: String, isUsed: (String) -> Boolean): Set<String> =
+        files.filter { (name, file) -> !file.isFolder && !file.isSubmodule && isUsed("$path/$name") }.map { it.value.sha }.toSet() +
+            folders.flatMap { (name, folder) -> folder.contentIds("$path/$name", isUsed) }
 
     /** This folder and all below */
     fun andBelow(): List<GitTree> = listOf(this) + folders.values.flatMap { it.andBelow() }

@@ -67,39 +67,64 @@ class Connector(private val api: GitHubApi, private val git: GitClient) {
     suspend fun create(setup: NeedsSetup, ticketsName: String, isPublic: Boolean): Connection {
         if (!RepoConnector.isRepoName(ticketsName)) throw UserError(R.string.error_repo_name)
         if (ticketsName.equals(setup.name, ignoreCase = true)) throw UserError(R.string.error_same_name)
-        // an earlier attempt may have created it
-        val existing = setup.existing ?: api.repo(setup.owner, setup.name)?.also {
-            if (it.isPublic != isPublic) throw UserError(if (it.isPublic) R.string.error_settings_public else R.string.error_settings_private, it.fullName)
+        // An earlier attempt may have created it. If it was there before, somebody may have made it public since the user decided.
+        val existing = api.repo(setup.owner, setup.name)?.also {
+            if (it.isPublic != isPublic) throw UserError(
+                when {
+                    setup.existing != null -> R.string.error_settings_changed
+                    it.isPublic -> R.string.error_settings_public
+                    else -> R.string.error_settings_private
+                },
+                it.fullName,
+            )
         }
         // or another admin finished it in the meantime
         if (existing != null) (find(setup.owner, setup.name, setup.user) as? Connection)?.let { return it }
         val settings = existing
             ?: RepoConnector.create(api, setup.owner, setup.name, setup.isOrganization, isPublic, "Settings of the Repo Tickets app")
-        val tickets = ticketsRepo(setup, ticketsName)
-        setUp(tickets, setup.user, mapOf(RepoPaths.MARKER to RepoPaths.marker(RepoKind.TICKETS)))
+        val tickets = ticketsRepo(setup, settings, ticketsName)
+        // somebody else may have set it up for other settings at the same moment
+        setUp(tickets, setup.user, mapOf(RepoPaths.MARKER to RepoPaths.marker(RepoKind.TICKETS, settings.fullName)))
+            ?.let { requireSetUpFor(settings, tickets, it) }
         setUp(
             settings, setup.user,
             mapOf(RepoPaths.MARKER to RepoPaths.marker(RepoKind.SETTINGS), RepoPaths.TICKETS_REPOSITORY to RepoConnector.toUrl(tickets) + "\n"),
         )
         // somebody else may have set it up at the same moment with another tickets repository, and then that one counts
         for (attempt in 1..ATTEMPTS) {
-            (find(setup.owner, setup.name, setup.user) as? Connection)?.let { return it }
-            // GitHub may need a moment until it shows what is new
+            try {
+                (find(setup.owner, setup.name, setup.user) as? Connection)?.let { return it }
+            } catch (e: UserError) {
+                if (attempt == ATTEMPTS) throw e
+            } catch (e: ApiException) {
+                // the API may not know the new commits yet
+                if (e.rateLimited || e.code !in setOf(404, 409, 422) || attempt == ATTEMPTS) throw e
+            }
+            // GitHub may need a moment until it shows what is new in both repositories
             delay(300L * attempt)
         }
         throw UserError(R.string.error_offline)
     }
 
-    private suspend fun ticketsRepo(setup: NeedsSetup, name: String): Repo {
+    private suspend fun ticketsRepo(setup: NeedsSetup, settings: Repo, name: String): Repo {
         val existing = api.repo(setup.owner, name)
             ?: return RepoConnector.create(api, setup.owner, name, setup.isOrganization, isPublic = false, "Tickets managed by the Repo Tickets app")
+        // GitHub leads from the old name of a repository to the new one
+        if (existing.fullName.equals(settings.fullName, ignoreCase = true)) throw UserError(R.string.error_old_name, "${setup.owner}/$name", settings.fullName)
         if (existing.archived) throw UserError(R.string.error_repo_archived, existing.fullName)
         if (!existing.canWrite) throw UserError(R.string.error_repo_read_only)
         if (existing.isPublic) throw UserError(R.string.error_tickets_public, existing.fullName)
         val files = topFiles(existing)
-        val isFree = kindOf(existing, files).let { it == null || it == RepoKind.TICKETS && RepoPaths.PROJECTS !in files }
-        if (!isFree) throw UserError(R.string.error_tickets_used, existing.fullName)
+        val kind = kindOf(existing, files) ?: return existing
+        if (kind != RepoKind.TICKETS || RepoPaths.PROJECTS in files) throw UserError(R.string.error_tickets_used, existing.fullName)
+        requireSetUpFor(settings, existing, files)
         return existing
+    }
+
+    /** Otherwise the tickets of two teams would end up in the same repository */
+    private suspend fun requireSetUpFor(settings: Repo, tickets: Repo, files: Map<String, String>) {
+        val owner = files[RepoPaths.MARKER]?.let { RepoPaths.settingsOfMarker(api.blob(tickets, it)) }
+        if (!settings.fullName.equals(owner, ignoreCase = true)) throw UserError(R.string.error_tickets_other_settings, tickets.fullName)
     }
 
     // not with Git, which would download everything, and this may be a large repository of something else
@@ -116,22 +141,28 @@ class Connector(private val api: GitHubApi, private val git: GitClient) {
         return null
     }
 
-    /** Writes the files in one commit, if the repository is still empty */
-    private suspend fun setUp(repo: Repo, user: Author, files: Map<String, String>) {
+    /**
+     * Writes the files in one commit, if the repository is still empty, and then returns null. Otherwise it returns what is
+     * there. After writing, nothing may be read to check it, because GitHub may still show the empty repository.
+     */
+    private suspend fun setUp(repo: Repo, user: Author, files: Map<String, String>): Map<String, String>? {
         val blobs = (files + (RepoPaths.GIT_ATTRIBUTES to RepoPaths.GIT_ATTRIBUTES_CONTENT)).mapValues { GitObject.blob(it.value) }
         for (attempt in 1..ATTEMPTS) {
             val head = git.head(repo)
-            if (kindOf(repo, topFiles(repo)) != null) return
+            val there = topFiles(repo)
+            if (kindOf(repo, there) != null) return there
             val tree = GitTree.EMPTY.with(blobs.mapValues { it.value.sha })
             val commit = GitObject.commit(tree.sha, head, user, Instant.now().epochSecond, "Set up Repo Tickets")
             try {
-                return git.push(repo, head, commit, tree.changedSince(null) + blobs.values)
+                git.push(repo, head, commit, tree.changedSince(null) + blobs.values)
+                return null
             } catch (e: ApiException) {
                 // another user may be setting it up at the same moment, so look again at what is there
                 if (e.code !in setOf(409, 422) || attempt == ATTEMPTS) throw e
                 delay(300L * attempt)
             }
         }
+        error("The last attempt returns or throws")
     }
 
     private companion object {

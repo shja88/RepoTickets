@@ -78,9 +78,11 @@ fun AppUi(model: AppViewModel) = AppTheme {
     var confirmLeave by remember(screen) { mutableStateOf(false) }
     val back = {
         when {
+            // the second of two quick taps
+            screen != model.screens.last() -> {}
             model.currentIsBusy() -> model.message = UiText(R.string.still_saving)
             model.currentHasUnsaved() -> confirmLeave = true
-            else -> model.back()
+            else -> model.back(screen)
         }
     }
     BackHandler(model.screens.size > 1, back)
@@ -108,7 +110,7 @@ fun AppUi(model: AppViewModel) = AppTheme {
         }
     }
     if (confirmLeave) {
-        ConfirmDialog(stringResource(R.string.discard_question), stringResource(R.string.discard), onDismiss = { confirmLeave = false }) { model.back() }
+        ConfirmDialog(stringResource(R.string.discard_question), stringResource(R.string.discard), onDismiss = { confirmLeave = false }) { model.back(screen) }
     }
     model.question?.let { QuestionDialog(model, it) }
 }
@@ -183,6 +185,9 @@ fun AppScaffold(
     }
 }
 
+/** Somebody could create hundreds of them with Git, and they would fill the screen */
+private const val MAX_UNREADABLE = 5
+
 /** Shows the content once there is data, and problems with loading above it */
 @Composable
 fun WithData(model: AppViewModel, content: @Composable (Version) -> Unit) {
@@ -196,7 +201,7 @@ fun WithData(model: AppViewModel, content: @Composable (Version) -> Unit) {
         if (model.ticketsArePublic) Banner(stringResource(R.string.tickets_are_public, model.account?.tickets?.fullName.orEmpty()), weight = FontWeight.Bold)
         if (failure != null) Banner(stringResource(R.string.not_up_to_date, failure.show()), model::refresh)
         val unreadable = data.projects.flatMap { it.unreadable }
-        if (unreadable.isNotEmpty()) Banner(stringResource(R.string.unreadable_tickets, unreadable.joinToString(", ")))
+        if (unreadable.isNotEmpty()) Banner(stringResource(R.string.unreadable_tickets, unreadable.size, unreadable.take(MAX_UNREADABLE).joinToString(", ") + if (unreadable.size > MAX_UNREADABLE) ", …" else ""))
         content(data)
     }
 }

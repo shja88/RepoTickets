@@ -77,13 +77,10 @@ class TwoUsersTest {
 
     @Before
     fun start() {
-        KeyValueDal(context).run {
-            listOf(
-                KeyValueBl.ACCOUNT_KEY, KeyValueBl.SECONDS_BETWEEN_CHECKS_KEY, "${KeyValueBl.DRAFTS_KEY}/alice/work/alice".lowercase(),
-            ).forEach(::delete)
-        }
+        KeyValueBl(context).run { getAccount()?.let { account -> getDrafts(account).forEach { removeDraft(account, it.key) } } }
+        KeyValueDal(context).run { listOf(KeyValueBl.ACCOUNT_KEY, KeyValueBl.SECONDS_BETWEEN_CHECKS_KEY).forEach(::delete) }
         url = gitHub.start()
-        (context.applicationContext as TicketsApp).run { apiUrl = url; gitUrl = url }
+        (context.applicationContext as TicketsApp).run { apiUrl = url; gitUrl = url; accessCheckInterval = 10 * 60_000L }
         activity = ActivityScenario.launch(MainActivity::class.java)
     }
 
@@ -306,6 +303,59 @@ class TwoUsersTest {
         tag("save-comment").performClick()
         compose.waitUntil(15_000) { gitHub.files.any { "Hello everybody" in it.value } }
         waitFor("edited")
+    }
+
+    /** The device can't decrypt the stored token anymore, so the app asks for a new one when it's opened */
+    private fun connectAgainWithADraft(whileClosed: () -> Unit) {
+        createFirstTicket()
+        tag("input-name").performScrollTo().retype("Mine")
+        text("Not saved yet: Name").assertIsDisplayed()
+        activity.close()
+        KeyValueDal(context).run { upsertJsonObj(KeyValueBl.ACCOUNT_KEY, getJsonObj(KeyValueBl.ACCOUNT_KEY)!!.put("token", "AAAA")) }
+        whileClosed()
+        activity = ActivityScenario.launch(MainActivity::class.java)
+        waitForTag("token")
+        tag("token").type("token-alice")
+        tag("connect").performScrollTo().performClick()
+        waitUntilGone(hasTestTag("connect"))
+        waitForTag("input-name")
+        tag("input-name").assertTextContains("Mine")
+    }
+
+    @Test
+    fun draftSurvivesConnectingAgain() = connectAgainWithADraft {}
+
+    @Test
+    fun draftSurvivesConnectingAgainAfterTheRepositoryWasRenamed() =
+        connectAgainWithADraft { gitHub.rename(FakeGitHub.SETTINGS, "alice/planning") }
+
+    // Two quick taps
+
+    /** The second tap arrives before the screen has changed */
+    private fun SemanticsNodeInteraction.tapTwice() {
+        val tap = fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnUiThread { repeat(2) { tap() } }
+    }
+
+    @Test
+    fun secondTapOnDiscardKeepsTheFormBelow() {
+        createFirstTicket()
+        tag("input-name").performScrollTo().retype("Mine")
+        compose.onNodeWithText("Add: Step").performScrollTo().performClick()
+        waitFor("New ticket")
+        tag("input-name").type("Not needed")
+        button("Back").performClick()
+        text("Discard them?").assertIsDisplayed()
+        compose.onNodeWithText("Discard").tapTwice()
+        waitFor("Not saved yet: Name")
+        tag("input-name").assertTextContains("Mine")
+    }
+
+    @Test
+    fun secondTapOnBackIsIgnored() {
+        createProject()
+        button("Back").tapTwice()
+        waitForTag("project-app")
     }
 
     // Board
@@ -841,6 +891,29 @@ class TwoUsersTest {
     }
 
     @Test
+    fun accessIsCheckedMoreOftenThanChanges() {
+        (context.applicationContext as TicketsApp).accessCheckInterval = 1_000
+        KeyValueBl(context).setSecondsBetweenChecks(7200)
+        createProject()
+        // without an account, the app only looks again after a minute
+        restart()
+        waitForTag("project-app")
+        tag("project-app").performClick()
+        waitFor("To do (0)")
+        button("Project settings").assertExists()
+        val warning = "is public, so everybody on the internet can read your tickets"
+        text(warning).assertDoesNotExist()
+        // from here on nothing is loaded
+        val loads = { gitHub.requests.toList().count { "git-upload-pack" in it } }
+        val before = loads()
+        gitHub.privateRepos -= FakeGitHub.TICKETS
+        gitHub.access["alice" to FakeGitHub.SETTINGS] = FakeGitHub.Access.READ
+        waitFor(warning)
+        waitUntilGone(hasContentDescription("Project settings"))
+        assertEquals(before, loads())
+    }
+
+    @Test
     fun regularUserOnlySeesWhatTheyCanDo() {
         gitHub.setUp()
         gitHub.access["alice" to FakeGitHub.SETTINGS] = FakeGitHub.Access.READ
@@ -920,6 +993,62 @@ class TwoUsersTest {
         compose.waitUntil(15_000) { file(path) == HashedFile("Login fails", true) }
         waitUntilGone(hasText("Name was changed without the app"))
         text("This comment was changed without the app").assertExists()
+    }
+
+    @Test
+    fun tooLargeFileIsReportedAndCanBeReplaced() {
+        createFirstTicket()
+        tag("comment").performScrollTo().type("Hello")
+        tag("post").performScrollTo().performClick()
+        compose.waitUntil(15_000) { gitHub.files.keys.any { "/comments/" in it } }
+        val huge = "x".repeat(HashedFile.MAX_BYTES + 1)
+        val path = "${RepoPaths.ticket("app-1")}/description"
+        gitHub.push("bob", "By hand", mapOf(path to huge, gitHub.files.keys.single { "/comments/" in it } to huge, "projects/app/video" to huge))
+        button("Refresh").performClick()
+        waitFor("Description is too large to be shown")
+        waitFor("This comment is too large to be shown")
+        text("This comment was deleted").assertDoesNotExist()
+        tag("damage-description").performScrollTo()
+        screenshot("23-too-large")
+        // saving something else must not empty it
+        tag("input-name").performScrollTo().retype("New name")
+        tag("save").performClick()
+        waitForSaved("name", "New name")
+        assertEquals(huge, gitHub.files[path])
+        tag("input-description").performScrollTo().type("Short")
+        tag("save").performClick()
+        waitForSaved("description", "Short")
+        waitUntilGone(hasText("Description is too large to be shown"))
+    }
+
+    @Test
+    fun ticketWithVeryManyLinesCanBeOpened() {
+        openBoard()
+        // more than Compose can show in one text field
+        val lines = "Line\n".repeat(6_000)
+        val folder = RepoPaths.ticket("app-1")
+        val names = listOf("name", "description", "status", "assignee", "parent", "comments/2026-12-27T10-15-30.123Z_bob")
+        gitHub.push("bob", "By hand", names.associate { "$folder/$it" to HashedFile.encode(lines) })
+        button("Refresh").performClick()
+        waitFor("Line")
+        tag("card-app-1").performTouchInput { click(topCenter + Offset(0f, 60f)) }
+        waitFor("Created by alice")
+        tag("input-description").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun manyUnreadableTicketsDoNotFillTheScreen() {
+        openBoard()
+        fun push(numbers: IntRange) = gitHub.push("bob", "By hand", numbers.associate { "${RepoPaths.ticket("app-$it")}/name" to HashedFile.encode("No type") })
+        push(2..6)
+        button("Refresh").performClick()
+        waitFor("(5 in total): app-2, app-3, app-4, app-5, app-6")
+        text("app-6, …").assertDoesNotExist()
+        push(7..400)
+        button("Refresh").performClick()
+        waitFor("(399 in total): app-2, app-3, app-4, app-5, app-6, …")
+        tag("card-app-1").assertIsDisplayed()
+        screenshot("24-unreadable")
     }
 
     @Test

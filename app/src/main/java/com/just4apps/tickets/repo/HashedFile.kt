@@ -1,5 +1,6 @@
 package com.just4apps.tickets.repo
 
+import com.just4apps.tickets.data.GitClient
 import java.security.MessageDigest
 
 /**
@@ -12,8 +13,13 @@ data class HashedFile(
     val value: String,
     /** False if the hash is missing or wrong */
     val valid: Boolean,
+    /** It has more than [MAX_BYTES], so it wasn't loaded and [value] is empty */
+    val tooLarge: Boolean = false,
 ) {
     companion object {
+        /** Of a whole file */
+        const val MAX_BYTES = GitClient.MAX_FILE_BYTES
+        val TOO_LARGE = HashedFile("", valid = false, tooLarge = true)
         private const val BYTE_ORDER_MARK = "\uFEFF"
         private val hashLine = Regex("[0-9a-fA-F]{64}")
 

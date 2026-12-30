@@ -38,14 +38,15 @@ class GitClient(token: String, baseUrl: String = DEFAULT_URL) {
     /**
      * What is in a commit, by ID, never with its history. With [known], only what is different from that commit, and
      * [knownObject] has to return what it consists of. What it doesn't know may be missing in the result. So are files
-     * over [LARGE], unless [withLarge] is set.
+     * with more than [MAX_FILE_BYTES].
      */
-    suspend fun fetch(repo: Repo, commit: String, known: String?, withLarge: Boolean, knownObject: (String) -> GitObject?): Map<String, GitObject> {
+    suspend fun fetch(repo: Repo, commit: String, known: String?, knownObject: (String) -> GitObject?): Map<String, GitObject> {
         val request = fetchRequest(commit, known).text("deepen 1")
         // Only with "thin-pack" does Git compare the two commits, because neither has a parent here. It then also sends
         // differences to objects of the known commit.
         if (known != null) request.text("thin-pack")
-        if (!withLarge) request.text("filter blob:limit=$LARGE")
+        // Git leaves out files with this size too
+        request.text("filter blob:limit=${MAX_FILE_BYTES + 1}")
         return send(repo, READ, request.text("done").end()) { readPack(it, knownObject) }
     }
 
@@ -109,8 +110,8 @@ class GitClient(token: String, baseUrl: String = DEFAULT_URL) {
         private const val WRITE = "git-receive-pack"
         private const val AGENT = "agent=RepoTickets"
 
-        /** Fields and comments are smaller, but other files in the repository may not be */
-        private const val LARGE = "100k"
+        /** Without a limit, one file could use up the memory of the device. Much longer texts would also make the screens slow. */
+        const val MAX_FILE_BYTES = 100_000
         const val NO_COMMIT = "0000000000000000000000000000000000000000"
     }
 }

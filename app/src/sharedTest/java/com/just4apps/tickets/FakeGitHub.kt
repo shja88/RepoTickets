@@ -40,6 +40,10 @@ class FakeGitHub : Dispatcher() {
     val privateRepos = mutableSetOf<String>()
     val hiddenRepos = mutableSetOf<String>()
 
+    /** Old names of repositories, with the new ones */
+    val renamedRepos = mutableMapOf<String, String>()
+    private val ids = mutableMapOf<String, Int>()
+
     /** The access of a user to a repository, if it's not [Access.WRITE] */
     val access = mutableMapOf<Pair<String, String>, Access>()
     var refusesPublicRepos = false
@@ -49,6 +53,12 @@ class FakeGitHub : Dispatcher() {
     /** One repository. It only exists for the app if it's in [repos]. */
     inner class Stored(val name: String) {
         @Volatile var head: String? = null
+
+        /** What the app is told instead of [head], and how many times */
+        var outdated: Pair<String?, Int>? = null
+
+        /** A commit that the API doesn't know yet, and how many times */
+        var unknown: Pair<String, Int>? = null
 
         val files: Map<String, String>
             get() = synchronized(this@FakeGitHub) { head?.let(::filesOf).orEmpty().mapValues { String(objects.getValue(it.value).content) } }
@@ -80,6 +90,12 @@ class FakeGitHub : Dispatcher() {
     /** Runs before the branch is moved, for example to let somebody else save first */
     var beforeMove: (() -> Unit)? = null
 
+    /** How many times each repository still reports the old commit after the app pushed a new one */
+    var lateAnswers = 0
+
+    /** The same for the API, which doesn't know the new commit yet although Git already reports it */
+    var lateApiAnswers = 0
+
     /** Moves the branch but loses the answer */
     var loseNextAnswer = false
 
@@ -102,6 +118,16 @@ class FakeGitHub : Dispatcher() {
 
     fun stop() = server.close()
 
+    @Synchronized
+    fun rename(old: String, new: String) {
+        stored[new] = stored(old)
+        ids[new] = idOf(old)
+        for (names in listOf(repos, privateRepos)) if (names.remove(old)) names += new
+        renamedRepos[old] = new
+    }
+
+    private fun idOf(repo: String) = ids.getOrPut(repo) { ids.size + 1 }
+
     /** The files of both repositories. The paths in the folder with the projects are never the same. */
     val files: Map<String, String> get() = settings.files + tickets.files
 
@@ -121,7 +147,7 @@ class FakeGitHub : Dispatcher() {
         }
     }
 
-    fun contentOf(kind: RepoKind) = mapOf(RepoPaths.MARKER to RepoPaths.marker(kind), RepoPaths.GIT_ATTRIBUTES to RepoPaths.GIT_ATTRIBUTES_CONTENT) +
+    fun contentOf(kind: RepoKind) = mapOf(RepoPaths.MARKER to RepoPaths.marker(kind, SETTINGS.takeIf { kind == RepoKind.TICKETS }), RepoPaths.GIT_ATTRIBUTES to RepoPaths.GIT_ATTRIBUTES_CONTENT) +
         if (kind == RepoKind.SETTINGS) mapOf(RepoPaths.TICKETS_REPOSITORY to "https://github.com/$TICKETS\n") else emptyMap()
 
     private fun add(item: GitObject): String {
@@ -191,10 +217,15 @@ class FakeGitHub : Dispatcher() {
         }
         val parts = path.split("/", limit = 4)
         val name = parts.drop(1).take(2).joinToString("/")
+        renamedRepos[name]?.let { return MockResponse(301, headersOf("Location", "/" + path.replaceFirst(name, it))) }
         if (parts[0] != "repos" || name !in repos || accessOf(user, name) == Access.NONE) return error(404, "Not Found")
         val rest = parts.getOrElse(3) { "" }
         val id = rest.substringAfterLast('/')
         val head = stored(name).head
+        stored(name).unknown?.takeIf { (commit, _) -> rest == "git/trees/$commit" }?.let { (commit, left) ->
+            stored(name).unknown = (commit to left - 1).takeIf { left > 1 }
+            return error(404, "Not Found")
+        }
         return when {
             rest == "" -> json(repo(user, name))
             rest == "collaborators" -> json(JsonArray(users.map { buildJsonObject { put("login", it) } }))
@@ -212,6 +243,7 @@ class FakeGitHub : Dispatcher() {
     private fun accessOf(user: String, repo: String) = access[user to repo] ?: Access.WRITE
 
     private fun repo(user: String, name: String) = buildJsonObject {
+        put("id", idOf(name))
         put("name", name.substringAfter('/'))
         put("owner", buildJsonObject { put("login", name.substringBefore('/')) })
         put("default_branch", "main")
@@ -231,7 +263,9 @@ class FakeGitHub : Dispatcher() {
         requests[requests.lastIndex] = requests.last() + " " + lines.first().removePrefix("command=")
         val answer = PacketWriter()
         if (lines.first() == "command=ls-refs") {
-            repo.head?.let { answer.text("$it $BRANCH") }
+            val late = repo.outdated
+            repo.outdated = late?.let { (old, left) -> (old to left - 1).takeIf { left > 1 } }
+            (if (late != null) late.first else repo.head)?.let { answer.text("$it $BRANCH") }
             return git(answer.end())
         }
         val want = commits[lines.first { it.startsWith("want ") }.removePrefix("want ")] ?: return git(answer.text("ERR upload-pack: not our ref"))
@@ -239,7 +273,9 @@ class FakeGitHub : Dispatcher() {
         // without folders and files, but with the history
         val onlyCommits = "filter tree:0" in lines
         val old = history(known?.sha).toList()
-        val parts = if (onlyCommits) history(want.sha).filter { it !in old }.map { it.sha }.toSet() else partsOf(want) - known?.let(::partsOf).orEmpty()
+        val all = if (onlyCommits) history(want.sha).filter { it !in old }.map { it.sha }.toSet() else partsOf(want) - known?.let(::partsOf).orEmpty()
+        val limit = lines.firstOrNull { it.startsWith("filter blob:limit=") }?.substringAfter('=')?.toInt() ?: Int.MAX_VALUE
+        val parts = all.filter { objects.getValue(it).run { type != GitObject.Type.BLOB || content.size < limit } }
         sentObjects = parts.size
         val pack = GitPack.write(parts.map(objects::getValue))
         if ("deepen 1" in lines) answer.text("shallow-info").text("shallow ${want.sha}").delimiter()
@@ -256,6 +292,8 @@ class FakeGitHub : Dispatcher() {
         filesOf(to)
         val answer = PacketWriter().text("unpack ok")
         if (branch != BRANCH || from != (repo.head ?: GitClient.NO_COMMIT)) return git(answer.text("ng $branch failed to update ref").end())
+        if (lateAnswers > 0) repo.outdated = repo.head to lateAnswers
+        if (lateApiAnswers > 0) repo.unknown = to to lateApiAnswers
         repo.head = to
         if (goOfflineAfterMove) {
             goOfflineAfterMove = false

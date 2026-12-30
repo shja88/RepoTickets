@@ -278,6 +278,12 @@ fun EditableField(
     }
 }
 
+/** Longer texts scroll inside their field. Compose crashes if something is higher than about 4,000 lines. */
+const val MAX_LINES = 200
+
+/** For fields with one line. A value that was changed without the app can still have thousands of them. */
+private fun Modifier.limitHeight() = heightIn(max = 400.dp)
+
 @Composable
 fun TextFormField(
     editor: Editor, name: String, label: String = nameLabel(name), lines: Int = 1, singleLine: Boolean = lines == 1,
@@ -286,12 +292,13 @@ fun TextFormField(
     OutlinedTextField(
         value = editor.form.value(name),
         onValueChange = { editor.edit(name, clean(it)) },
-        modifier = Modifier.fillMaxWidth().testTag("input-$name"),
+        modifier = Modifier.fillMaxWidth().testTag("input-$name").let { if (singleLine) it.limitHeight() else it },
         readOnly = !enabled,
         label = { Text(label) },
         supportingText = help?.let { { Text(it) } },
         singleLine = singleLine,
         minLines = lines,
+        maxLines = if (singleLine) 1 else MAX_LINES,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
     )
 }
@@ -328,7 +335,7 @@ fun Choice(
     var open by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(open, { open = it && enabled; if (open) onOpen() }) {
         OutlinedTextField(
-            value, {}, modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
+            value, {}, modifier.limitHeight().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
             readOnly = true, singleLine = true, label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
         )
@@ -350,7 +357,7 @@ fun FreeOptionsFormField(editor: Editor, name: String, options: List<String>, la
     ExposedDropdownMenuBox(open && found.isNotEmpty(), { open = it && enabled }) {
         OutlinedTextField(
             value, { editor.edit(name, it); open = true },
-            Modifier.fillMaxWidth().testTag("input-$name").menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, enabled),
+            Modifier.fillMaxWidth().testTag("input-$name").limitHeight().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, enabled),
             readOnly = !enabled, singleLine = true, label = { Text(label) },
             supportingText = { Text(stringResource(R.string.free_options_help)) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open && found.isNotEmpty()) },
@@ -371,7 +378,7 @@ fun SearchFormField(editor: Editor, name: String, options: List<Pair<String, Str
         val label = nameLabel(name)
         Box {
             OutlinedTextField(
-                show(editor.form.value(name)), {}, Modifier.fillMaxWidth(), readOnly = true, singleLine = true,
+                show(editor.form.value(name)), {}, Modifier.fillMaxWidth().limitHeight(), readOnly = true, singleLine = true,
                 label = { Text(label) }, trailingIcon = { AppIcon(R.drawable.ic_down, null) },
             )
             // the text field would take the tap for itself

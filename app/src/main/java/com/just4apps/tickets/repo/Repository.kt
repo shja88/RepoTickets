@@ -6,6 +6,7 @@ import com.just4apps.tickets.data.Author
 import com.just4apps.tickets.data.GitClient
 import com.just4apps.tickets.data.GitObject
 import com.just4apps.tickets.data.Repo
+import com.just4apps.tickets.model.UiText
 import com.just4apps.tickets.model.UserError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -98,7 +99,7 @@ class Repository(git: GitClient, settings: Repo, tickets: Repo, private val auth
 
     /**
      * Files with a wrong hash whose warning the user has seen, and the [Version.blob] they had then. The next save of the
-     * same ticket or project gives them a right hash, unless they were changed again.
+     * same ticket or project gives them a right hash, unless they were changed again or are too large.
      */
     private val warned = ConcurrentHashMap<String, String>()
 
@@ -149,10 +150,15 @@ class Repository(git: GitClient, settings: Repo, tickets: Repo, private val auth
     private fun writes(change: Change, newest: Version): Map<String, String> {
         newest.requireNoConflicts(change.values, change.base)
         val subjects = change.values.keys.map(RepoPaths::subjectOf).toSet()
+        val texts = change.values.mapValues { HashedFile.encode(it.value) }
+        fun tooLarge(text: String) = text.toByteArray().size > HashedFile.MAX_BYTES
+        val problem = UiText(R.string.error_too_long)
+        texts.filterValues(::tooLarge).keys.let { if (it.isNotEmpty()) throw InvalidError(it.associateWith { problem }, problem) }
         val corrections = warned
             .filter { (path, blob) -> RepoPaths.subjectOf(path) in subjects && path !in change.values && newest.blob(path) == blob }
-            .keys.mapNotNull { path -> newest.file(path)?.takeIf { !it.valid }?.let { path to it.value } }
-        return (change.values + corrections).mapValues { HashedFile.encode(it.value) }
+            .keys.mapNotNull { path -> newest.file(path)?.takeIf { !it.valid && !it.tooLarge }?.let { path to HashedFile.encode(it.value) } }
+            .filter { !tooLarge(it.second) }
+        return (texts + corrections)
             .filter { (path, text) -> GitObject.blobSha(text.toByteArray()) != newest.blob(path) }
     }
 
@@ -235,10 +241,9 @@ private class Store(private val git: GitClient, private val repo: Repo, val kind
     /** Loads only what changed since the version that is known */
     private suspend fun load(commit: String): Snapshot = withContext(Dispatchers.Default) {
         val known = snapshot
-        known?.let { read(commit, git.fetch(repo, commit, it.commit, withLarge = false, knownObjects(it)), it) }
+        known?.let { read(commit, git.fetch(repo, commit, it.commit, knownObjects(it)), it) { null } }
             // The first time. Also if something is missing, for example because a file was copied from another folder.
-            ?: read(commit, git.fetch(repo, commit, null, withLarge = false) { null }, null)
-            ?: read(commit, git.fetch(repo, commit, null, withLarge = true) { null }, null)
+            ?: read(commit, git.fetch(repo, commit, null) { null }, null) { HashedFile.TOO_LARGE }
             ?: throw IOException("Incomplete answer")
     }
 
@@ -250,8 +255,11 @@ private class Store(private val git: GitClient, private val repo: Repo, val kind
         }
     }
 
-    /** Puts a snapshot together from what was [loaded] and what is already [known], or returns null if something is missing */
-    private fun read(commit: String, loaded: Map<String, GitObject>, known: Snapshot?): Snapshot? {
+    /**
+     * Puts a snapshot together from what was [loaded] and what is already [known]. [missing] says what to use for a file that
+     * is in neither. If that's null, or if a folder is missing, this returns null. Files that the app doesn't use don't count.
+     */
+    private fun read(commit: String, loaded: Map<String, GitObject>, known: Snapshot?, missing: () -> HashedFile?): Snapshot? {
         // Git doesn't send a folder again if it's only in another place now
         val knownFolders by lazy { known?.tree?.folders?.values.orEmpty().flatMap { it.andBelow() }.associateBy { it.sha } }
 
@@ -268,8 +276,9 @@ private class Store(private val git: GitClient, private val repo: Repo, val kind
 
         val tree = folder((loaded[commit] ?: return null).treeOfCommit(), known?.tree, isTop = true) ?: return null
         val marker = tree.files[RepoPaths.MARKER]?.takeIf { !it.isFolder } ?: throw UserError(R.string.error_repo_not_ours)
-        val contents = (tree.folders[RepoPaths.PROJECTS]?.contentIds().orEmpty() + marker.sha).associateWith { sha ->
-            known?.contents?.get(sha) ?: loaded[sha]?.let { HashedFile.decode(String(it.content)) } ?: return null
+        val used = tree.folders[RepoPaths.PROJECTS]?.contentIds(RepoPaths.PROJECTS) { RepoPaths.isUsed(it, kind) }.orEmpty()
+        val contents = (used + marker.sha).associateWith { sha ->
+            known?.contents?.get(sha) ?: loaded[sha]?.let { HashedFile.decode(String(it.content)) } ?: missing() ?: return null
         }
         if (RepoPaths.kindOfMarker(contents.getValue(marker.sha).value) != kind) throw UserError(R.string.error_repo_not_ours)
         return Snapshot(commit, tree, contents)

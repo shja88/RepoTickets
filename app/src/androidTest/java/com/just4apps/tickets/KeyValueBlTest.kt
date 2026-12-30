@@ -47,10 +47,10 @@ class KeyValueBlTest {
         bl = KeyValueBl(context)
     }
 
-    private fun account(login: String = "alice", repo: String = "work", token: String = "secret-token") =
+    private fun account(login: String = "alice", repo: String = "work", token: String = "secret-token", id: Long = 5) =
         Account(
             "https://github.com/alice/$repo", token, Author(login, 7),
-            Repo("alice", repo, "main", canWrite = false, archived = false, isPublic = true), Repo("alice", "$repo-tickets", "main", canWrite = true, archived = false),
+            Repo("alice", repo, "main", canWrite = false, archived = false, isPublic = true, id = id), Repo("alice", "$repo-tickets", "main", canWrite = true, archived = false),
         )
 
     @Test
@@ -100,11 +100,30 @@ class KeyValueBlTest {
 
         // not shown for others, but kept
         assertTrue(bl.getDrafts(account(login = "bob")).isEmpty())
-        assertTrue(bl.getDrafts(account(repo = "other")).isEmpty())
+        assertTrue(bl.getDrafts(account(repo = "other", id = 6)).isEmpty())
 
         bl.removeDraft(account(), draft("app-1", "").key)
         assertEquals(listOf("app-2"), bl.getDrafts(account()).map { it.id })
         bl.removeDraft(account(), draft("app-2", "").key)
         assertTrue(bl.getDrafts(account()).isEmpty())
+    }
+
+    @Test
+    fun drafts_belongToTheIdOfTheRepository() {
+        fun draft(id: String, name: String) = Draft(DraftKind.TICKET, "app", id, values = mapOf("name" to name), base = mapOf("name" to "1"))
+        // from before the ID was stored
+        val old = account(id = 0)
+        bl.setAccount(old)
+        bl.putDraft(old, draft("app-1", "Old"))
+        bl.putDraft(old, draft("app-2", "Two"))
+        assertEquals(2, bl.getDrafts(old).size)
+
+        bl.putDraft(account(), draft("app-1", "Newer"))
+        bl.setAccount(account())
+        val expected = listOf(draft("app-2", "Two"), draft("app-1", "Newer"))
+        assertEquals(expected, bl.getDrafts(account()))
+        assertTrue(bl.getDrafts(old).isEmpty())
+        assertEquals("renamed", expected, bl.getDrafts(account(repo = "planning")))
+        assertTrue("another one that got the old name", bl.getDrafts(account(id = 6)).isEmpty())
     }
 }

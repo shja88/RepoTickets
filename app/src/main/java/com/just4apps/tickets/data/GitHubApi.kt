@@ -18,8 +18,9 @@ import java.util.Base64
 import com.just4apps.tickets.model.field
 import com.just4apps.tickets.model.text
 
+/** [id] never changes, unlike the names. It's 0 if the user connected before the app stored it. */
 data class Repo(
-    val owner: String, val name: String, val branch: String, val canWrite: Boolean, val archived: Boolean, val isPublic: Boolean = false,
+    val owner: String, val name: String, val branch: String, val canWrite: Boolean, val archived: Boolean, val isPublic: Boolean = false, val id: Long = 0,
 ) {
     val fullName get() = "$owner/$name"
 }
@@ -77,6 +78,7 @@ class GitHubApi(token: String, baseUrl: String = DEFAULT_URL) {
         canWrite = (field("permissions") as? JsonObject)?.flag("push") ?: true,
         archived = flag("archived"),
         isPublic = field("private") is JsonPrimitive && !flag("private"),
+        id = text("id").toLongOrNull() ?: 0,
     )
 
     private fun JsonObject.flag(name: String) = (field(name) as? JsonPrimitive)?.booleanOrNull == true

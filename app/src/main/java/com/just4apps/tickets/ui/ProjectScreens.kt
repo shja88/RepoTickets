@@ -584,12 +584,14 @@ fun Damages(model: AppViewModel, data: Version, project: Project?, paths: List<S
                 else -> null
             }
         }
+        val file = data.file(path)
+        val tooLarge = file?.tooLarge == true
         val name = nameLabel(if (parts.size > 4) parts.drop(4).joinToString("/") else parts.last(), project)
         Card(Modifier.fillMaxWidth().testTag("damage-${parts.last()}")) {
             Column(Modifier.padding(12.dp), Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.damaged, listOfNotNull(owner, name).joinToString(": ")), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                Text(stringResource(R.string.damaged_now, data.file(path)?.value.orEmpty().ifEmpty { stringResource(R.string.none) }))
-                Text(stringResource(R.string.damaged_help))
+                Text(stringResource(if (tooLarge) R.string.too_large else R.string.damaged, listOfNotNull(owner, name).joinToString(": ")), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                if (!tooLarge) Text(stringResource(R.string.damaged_now, file?.value.orEmpty().ifEmpty { stringResource(R.string.none) }))
+                Text(stringResource(if (tooLarge) R.string.too_large_help else R.string.damaged_help))
             }
         }
     }

@@ -68,21 +68,63 @@ object RepoPaths {
     /** The repository where the app reads and writes a file in [PROJECTS] */
     fun kindOf(path: String) = if (path.split('/', limit = 4).getOrNull(2) == TICKETS) RepoKind.TICKETS else RepoKind.SETTINGS
 
+    private val ofProject = setOf(CREATED, NAME, ACTIVE_SPRINT)
+    private val ofField = setOf(NAME, TYPE, POSITION, HIDDEN)
+    private val ofOption = setOf(TEXT, HIDDEN)
+    private val ofColumn = setOf(NAME, POSITION, HIDDEN)
+    private val ofSprint = setOf(CREATED, NAME, GOAL, START, END, COMPLETED, HIDDEN)
+    private val ofTicket = setOf(CREATED, TYPE, NAME, DESCRIPTION, ASSIGNEE, STATUS, PARENT, SPRINT)
+    private val commentName = Regex("[0-9-]{10}T[0-9-]{8}[.][0-9]{3}Z_.+")
+
+    /** Whether the app reads this file in [PROJECTS]. All others are ignored, because somebody may have added anything with Git. */
+    fun isUsed(path: String, kind: RepoKind): Boolean {
+        val parts = path.split('/').drop(1)
+        val name = parts.last()
+        if (!isProjectKey(parts[0]) || kindOf(path) != kind) return false
+        return when (parts.getOrNull(1)) {
+            TICKETS -> parts.size > 3 && isTicketId(parts[2]) && projectOf(parts[2]) == parts[0] && when (parts.size) {
+                4 -> name in ofTicket
+                5 -> parts[3] == FIELDS || parts[3] == COMMENTS && commentName.matches(name)
+                else -> false
+            }
+            FIELDS -> when (parts.size) {
+                4 -> name in ofField
+                5 -> parts[3] == USED_BY && TicketType.of(name) != null
+                6 -> parts[3] == OPTIONS && name in ofOption
+                else -> false
+            }
+            COLUMNS -> parts.size == 4 && name in ofColumn
+            SPRINTS -> parts.size == 4 && name in ofSprint
+            else -> parts.size == 2 && name in ofProject
+        }
+    }
+
     /** The ticket a file belongs to, or its project */
     fun subjectOf(path: String): String {
         val parts = path.split('/')
         return if (parts.getOrNull(2) == TICKETS) parts[3] else parts[1]
     }
 
-    fun marker(kind: RepoKind) = "Created by the Repo Tickets app\nformat: $FORMAT_VERSION\ncontent: ${kind.id}\n"
+    /** In a tickets repository, [settings] is the full name of the settings repository it was created for */
+    fun marker(kind: RepoKind, settings: String? = null) =
+        "Created by the Repo Tickets app\nformat: $FORMAT_VERSION\ncontent: ${kind.id}\n" + settings?.let { "$SETTINGS_OF_MARKER: $it\n" }.orEmpty()
+
+    /**
+     * Only for creating the repositories, where it tells an interrupted setup from a repository that is in use. It's never
+     * used to find the settings, because regular users can change it.
+     */
+    fun settingsOfMarker(marker: String): String? = valueInMarker(marker, SETTINGS_OF_MARKER)
+
+    private const val SETTINGS_OF_MARKER = "settings"
+
+    private fun valueInMarker(marker: String, name: String) = marker.lineSequence().firstOrNull { it.startsWith("$name:") }?.substringAfter(':')?.trim()
 
     /** Returns what a repository with this marker file is for. Throws if this version of the app can't use it. */
     fun kindOfMarker(marker: String): RepoKind {
-        fun value(name: String) = marker.lineSequence().firstOrNull { it.startsWith("$name:") }?.substringAfter(':')?.trim()
-        val format = value("format")?.toIntOrNull() ?: throw UserError(R.string.error_repo_not_ours)
+        val format = valueInMarker(marker, "format")?.toIntOrNull() ?: throw UserError(R.string.error_repo_not_ours)
         if (format > FORMAT_VERSION) throw UserError(R.string.error_repo_newer)
         if (format < FORMAT_VERSION) throw UserError(R.string.error_repo_older)
-        return RepoKind.entries.firstOrNull { it.id == value("content") } ?: throw UserError(R.string.error_repo_not_ours)
+        return RepoKind.entries.firstOrNull { it.id == valueInMarker(marker, "content") } ?: throw UserError(R.string.error_repo_not_ours)
     }
 }
 

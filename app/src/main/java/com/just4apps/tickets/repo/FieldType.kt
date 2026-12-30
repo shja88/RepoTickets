@@ -47,7 +47,7 @@ enum class FieldType(val id: String) {
         if (text.isEmpty() && this != STRING) return ""
         return when (this) {
             INT -> plainDigits(text).takeIf(intPattern::matches)?.toLongOrNull()?.toString()
-            FLOAT -> plainDigits(text).replace(',', '.').takeIf(floatPattern::matches)?.let(::shortest)
+            FLOAT -> plainDigits(text).takeIf { !thousands.matches(it) }?.replace(',', '.')?.takeIf(floatPattern::matches)?.let(::shortest)
             STRING -> cleanText(input)
             BOOLEAN -> text.takeIf { it == "true" || it == "false" }
             DATE -> text.takeIf(::isDate)
@@ -60,6 +60,9 @@ enum class FieldType(val id: String) {
     companion object {
         private val intPattern = Regex("[+-]?[0-9]+")
         private val floatPattern = Regex("[+-]?[0-9]{1,30}([.][0-9]{1,30})?")
+
+        /** "1,000" is one thousand for some people and 1 for others, so it's refused. "0,125" can only be a decimal number. */
+        private val thousands = Regex("[+-]?[1-9][0-9]{0,2},[0-9]{3}")
         private val datePattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
         fun of(id: String) = entries.firstOrNull { it.id == id }

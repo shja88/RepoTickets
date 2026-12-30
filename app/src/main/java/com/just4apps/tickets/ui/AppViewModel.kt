@@ -51,6 +51,7 @@ import com.just4apps.tickets.repo.baseOfRetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -106,7 +107,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var service: Service? = null
     private var following: Job? = null
 
-    /** When GitHub was asked what the user may do and what is public, or null to ask again. Until then, the last known answer counts. */
+    /** When GitHub said what the user may do and what is public, or null to ask again. Until then, the last known answer counts. */
     private var accessCheckedAt: Long? = null
     val isAdmin get() = account?.isAdmin == true
     val settingsArePublic get() = account?.settings?.isPublic == true
@@ -253,9 +254,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // Loading
 
     /** Runs while the app is on screen */
-    suspend fun keepUpToDate() {
-        // the user may have been on GitHub in the meantime
-        accessCheckedAt = null
+    suspend fun keepUpToDate() = coroutineScope {
+        launch { keepAccessUpToDate() }
         snapshotFlow { secondsBetweenChecks }.collectLatest { seconds ->
             while (true) {
                 load()
@@ -264,9 +264,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refresh() {
+    /** Has its own times, because users can choose to look for changes less often, and loading can fail */
+    private suspend fun keepAccessUpToDate() {
+        // the user may have been on GitHub in the meantime
         accessCheckedAt = null
+        fun left() = accessCheckedAt?.let { it + app.accessCheckInterval - SystemClock.elapsedRealtime() } ?: 0
+        while (true) {
+            if (left() <= 0) service?.let { checkAccess(it) }
+            delay(left().takeIf { it > 0 } ?: ACCESS_RETRY_DELAY)
+        }
+    }
+
+    fun refresh() {
         reload()
+        viewModelScope.launch { service?.let { checkAccess(it) } }
     }
 
     private fun reload() {
@@ -281,8 +292,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = service ?: return
         val failure = failureOf { current.repository.refresh() }
         if (current === service) loadFailure = failure
-        val isRecent = accessCheckedAt?.let { SystemClock.elapsedRealtime() - it < ACCESS_CHECK_INTERVAL } == true
-        if (failure == null && !isRecent) checkAccess(current)
     }
 
     /** If this fails, nothing breaks: GitHub still refuses what the user may not do, and the next check tries again */
@@ -385,8 +394,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         else -> emptyList()
     }
 
-    fun back() {
-        val closed = screens.removeAt(screens.lastIndex)
+    /** Closes [closed], unless that happened already. The second of two quick taps can arrive before the next screen is shown. */
+    fun back(closed: Screen) {
+        if (screens.size < 2 || screens.last() != closed) return
+        screens.removeAt(screens.lastIndex)
         if (closed == Screen.CreateRepositories) setup = null
         if (closed in screens) return
         editorsOf(closed).forEach { drop(it.key) }
@@ -725,7 +736,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         /** The key of a new project, which isn't stored in a file */
         const val KEY = "key"
         private const val STORE_DELAY = 500L
-        private const val ACCESS_CHECK_INTERVAL = 10 * 60_000L
+        private const val ACCESS_RETRY_DELAY = 60_000L
 
         /** Runs [block] and explains what went wrong, if anything */
         suspend fun failureOf(block: suspend () -> Unit): UiText? = try {

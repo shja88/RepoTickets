@@ -25,7 +25,7 @@
     <string name="loading">Loading…</string>
     <string name="discard_question">You have changes that are not saved. Discard them?</string>
     <string name="not_up_to_date">This may be out of date. %1$s</string>
-    <string name="unreadable_tickets">These tickets have no valid type, so they can\'t be shown: %1$s</string>
+    <string name="unreadable_tickets">These tickets have no valid type, so they can\'t be shown (%1$d in total): %2$s</string>
 
     <!-- Settings -->
     <string name="settings">Settings</string>
@@ -215,9 +215,12 @@
     <string name="error_tickets_are_public">The tickets repository %1$s is public, so everybody on the internet can read the tickets. An admin has to make it private on GitHub before you can connect.</string>
     <string name="error_tickets_used">%1$s already has tickets. Choose another name.</string>
     <string name="error_repo_name">Use only letters, digits, dots, hyphens and underscores.</string>
+    <string name="error_tickets_other_settings">%1$s was set up for another settings repository. Choose another name.</string>
+    <string name="error_old_name">%1$s is an old name of the settings repository %2$s. Choose another name.</string>
     <string name="error_same_name">The two repositories need different names.</string>
     <string name="error_settings_public">%1$s exists already, and it\'s public. Turn on the toggle, or change it on GitHub.</string>
     <string name="error_settings_private">%1$s exists already, and it\'s private. Turn off the toggle, or change it on GitHub.</string>
+    <string name="error_settings_changed">Nothing was changed. Somebody made %1$s public or private on GitHub in the meantime. Go back and connect again to see what that means.</string>
     <string name="error_settings_now_public">Nothing was changed. The settings repository has become public, so everybody on the internet could read these texts from your tickets. Try again if that\'s what you want.</string>
     <string name="error_repo_create_public">%1$s couldn\'t be created as a public repository: %2$s. Nothing was made public. The organization may not allow public repositories, or it exists already and your token has no access to it.</string>
     <string name="error_not_admin">Only admins can change this. GitHub doesn\'t let you write to the settings repository.</string>
@@ -252,7 +255,7 @@
     <string name="error_used_by">Choose at least one type of ticket.</string>
     <string name="error_conversion">This field can\'t be converted to that type.</string>
     <string name="error_int">Enter a whole number</string>
-    <string name="error_float">Enter a number</string>
+    <string name="error_float">Enter a number like 1234.5, without a separator for thousands</string>
     <string name="error_option">Pick one of the options</string>
     <string name="error_one_line">Enter one line of text</string>
     <string name="question_open_children">These tickets inside %1$s are still open: %2$s. What should happen to them?</string>
@@ -267,8 +270,12 @@
     <string name="damaged">%1$s was changed without the app</string>
     <string name="damaged_now">Now: %1$s</string>
     <string name="damaged_help">If this is wrong, enter the right value and save. Otherwise the next save accepts it. Older values are in the history of the repository.</string>
+    <string name="too_large">%1$s is too large to be shown</string>
+    <string name="too_large_help">It was changed without the app and has more than 100 KB. To replace it, enter a new value and save. The old one is in the history of the repository.</string>
+    <string name="too_large_comment">This comment is too large to be shown. It was changed without the app.</string>
     <string name="damaged_sprint">This sprint was changed without the app. Edit it to see what changed.</string>
     <string name="damaged_sprint_regular">This sprint was changed without the app. Only an admin can correct it.</string>
     <string name="damaged_comment">This comment was changed without the app.</string>
+    <string name="error_too_long">This text is too long. At most 100 KB can be saved.</string>
     <string name="error_end_date">Must not be before the start date</string>
 </resources>

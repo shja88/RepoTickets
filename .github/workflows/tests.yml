@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 26: oldest supported version, 34: asks for permission to show notifications
+        # 26: oldest supported version, 34: a much newer one
         api-level: [26, 34]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

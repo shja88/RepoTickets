@@ -58,6 +58,9 @@ class FieldTypeTest {
         for (text in listOf("0.5", "0,5", "00.50", "+0.5", "\u0660,\u0665")) assertEquals(text, "0.5", FLOAT.normalize(text))
         for (text in listOf("100", "100.0", "100,00")) assertEquals(text, "100", FLOAT.normalize(text))
         assertEquals("0", FLOAT.normalize("-0.0"))
+        for ((text, stored) in mapOf("0,125" to "0.125", "1,25" to "1.25", "1,2500" to "1.25", "1234,567" to "1234.567", "1.125" to "1.125")) {
+            assertEquals(text, stored, FLOAT.normalize(text))
+        }
         assertEquals("High", FREE_OPTIONS.normalize(" High "))
         assertEquals("a\nb", STRING.normalize("a\r\nb"))
     }
@@ -66,7 +69,7 @@ class FieldTypeTest {
     fun valuesOfAnotherTypeAreRefused() {
         val wrong = mapOf(
             INT to listOf("a", "1.5", "1e5", "9223372036854775808", "1 000", "-"),
-            FLOAT to listOf("a", "1e5", "NaN", ".", "1.", ".5", "1,2,3"),
+            FLOAT to listOf("a", "1e5", "NaN", ".", "1.", ".5", "1,2,3", "1,000", "-12,345", "+123,456", "1,000.5", "1,000,000", "\u0661,\u0660\u0660\u0660"),
             BOOLEAN to listOf("yes", "True", "1"),
             DATE to listOf("2026-02-30", "27.12.2026", "2026-1-5", "+12026-01-05"),
             PRE_SELECTED_OPTIONS to listOf("two\nlines"),
